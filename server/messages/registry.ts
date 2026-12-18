@@ -23,6 +23,7 @@ import { describeMessage, MESSAGE_MAX, panelCommandReason, slashCommandOf } from
 import type { Activity, AgentInfo, InboxMessage, OutboxMessage, SessionCommand } from '../../shared/types';
 import { errMsg, log } from '../log';
 import { ATTACHMENTS_PER_MESSAGE, messageWithAttachments, type Attachment, type AttachmentStore } from '../spawn/attachments';
+import { SERVER_PROBE_EVERY_MS, type AntigravityMessageResult, type AntigravityMessageRunner } from './antigravity';
 import type { CodexQueueResult, CodexQueueRunner } from './codex';
 import { tr } from '../../shared/i18n';
 
@@ -58,6 +59,9 @@ export const ERR_CODEX_SLOW = tr('o Codex demorou demais com as mensagens anteri
 export const ERR_CODEX_NOT_CONFIRMED = tr('o auxiliar do Codex não confirmou a entrega');
 export const ERR_CODEX_HOME = tr('a pasta da conta do Codex deste agente é desconhecida');
 export const ERR_CODEX_REFUSED = tr('o codex queue não aceitou a mensagem');
+export const ERR_ANTIGRAVITY_UNAVAILABLE = tr('para mandar mensagens ao Antigravity, inicie o servidor compartilhado com `agy server start` (fora do Docker)');
+export const ERR_ANTIGRAVITY_SLOW = tr('o Antigravity demorou demais com as mensagens anteriores a este agente');
+export const ERR_ANTIGRAVITY_REFUSED = tr('o agy não aceitou a mensagem (confira se `agy server` está rodando)');
 
 const ERROR_MAX = 300;
 const ID_MAX = 300;
@@ -79,6 +83,15 @@ export interface CodexDeliveryOptions {
   homeOf: (account: string) => string | undefined;
 }
 
+/** Entregador do Antigravity (`agy --server --conversation=<id> --print=<texto>`). */
+export interface AntigravityDeliveryOptions {
+  run: AntigravityMessageRunner;
+  /** Sonda se o servidor compartilhado (`agy server`) está rodando. */
+  probe: () => Promise<boolean>;
+  /** Intervalo entre sondagens de `agy server status` (padrão SERVER_PROBE_EVERY_MS). */
+  probeMs?: number;
+}
+
 /**
  * Anexos de uma mensagem: a página manda cada arquivo antes (POST /api/messages/attachments, que os guarda em `store`)
  * e a mensagem leva os ids. `write` grava os arquivos no computador da sessão e devolve os caminhos, na ordem (o
@@ -97,6 +110,8 @@ export interface MessageRegistryOptions {
   demoDeliver?: (agentId: string, text: string) => boolean;
   /** Mensagens aos agentes do Codex; ausente = eles não recebem. */
   codex?: CodexDeliveryOptions;
+  /** Mensagens aos agentes do Antigravity (só quando `agy server` está ativo); ausente = eles não recebem. */
+  antigravity?: AntigravityDeliveryOptions;
   /** Anexos das mensagens (imagens e arquivos colados ou arrastados na caixa); ausente = mensagens sem anexos. */
   attachments?: AttachmentDeliveryOptions;
   now?: () => number;
@@ -140,6 +155,8 @@ interface Entry {
   demo?: boolean;
   /** Mensagem a um agente do Codex: sai pelo entregador do Codex ('node' = o servidor rodou; 'bridge' = o auxiliar). */
   codex?: true;
+  /** Mensagem a um agente do Antigravity: sai pelo servidor compartilhado (`agy --server`). */
+  antigravity?: true;
   via?: 'node' | 'bridge';
   /** Falhou por falta de confirmação: uma confirmação atrasada ainda corrige a situação. */
   late?: boolean;
@@ -173,7 +190,11 @@ function unavailableReason(a: AgentInfo, reachable: boolean): string | undefined
   if (a.provider === 'grok') return tr('o Grok Build não recebe mensagens pelo escritório');
   if (a.kind !== 'main') return tr('subagentes não recebem mensagens: mande para o agente principal');
   if (!present(a)) return tr('o agente já saiu do escritório');
-  if (!reachable) return a.provider === 'codex' ? ERR_CODEX_UNAVAILABLE : tr('a sessão não está com o plugin habblaud-mensagens conectado (npm run mod:install)');
+  if (!reachable) {
+    if (a.provider === 'codex') return ERR_CODEX_UNAVAILABLE;
+    if (a.provider === 'antigravity') return ERR_ANTIGRAVITY_UNAVAILABLE;
+    return tr('a sessão não está com o plugin habblaud-mensagens conectado (npm run mod:install)');
+  }
   return undefined;
 }
 
@@ -239,6 +260,11 @@ export class MessageRegistry {
   private commands = new Map<string, { session: string; list: SessionCommand[] }>();
   /** Última vez que o auxiliar do Codex no host buscou mensagens. */
   private bridgeAt?: number;
+  /** Último estado conhecido do servidor compartilhado do Antigravity (`agy server status`). */
+  private agyReady = false;
+  private agyProbeAt = -Infinity;
+  private agyProbing = false;
+  private stopped = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private seq = 0;
   private readonly now: () => number;
@@ -258,7 +284,9 @@ export class MessageRegistry {
   }
 
   start(): void {
+    this.stopped = false;
     if (this.timer) return;
+    void this.refreshAntigravity(true);
     this.timer = setInterval(() => {
       try {
         this.tick();
@@ -270,6 +298,7 @@ export class MessageRegistry {
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -287,6 +316,9 @@ export class MessageRegistry {
     const out = new Set<string>();
     for (const id of this.seen.keys()) if (this.canMessage(id)) out.add(id);
     if (this.codexAvailable()) for (const a of this.opts.office.list()) if (a.provider === 'codex' && a.kind === 'main' && present(a)) out.add(a.id);
+    if (this.antigravityAvailable()) {
+      for (const a of this.opts.office.list()) if (a.provider === 'antigravity' && a.kind === 'main' && present(a)) out.add(a.id);
+    }
     return out;
   }
 
@@ -294,6 +326,7 @@ export class MessageRegistry {
     const a = this.opts.office.get(agentId);
     if (a?.provider === 'grok') return false;
     if (a?.provider === 'codex') return this.codexAvailable() && present(a) && a.kind === 'main';
+    if (a?.provider === 'antigravity') return this.antigravityAvailable() && present(a) && a.kind === 'main';
     const at = this.seen.get(agentId);
     if (at === undefined || this.now() - at >= this.presenceMs) return false;
     return present(a) && a.kind === 'main';
@@ -303,6 +336,34 @@ export class MessageRegistry {
   codexAvailable(): boolean {
     const c = this.opts.codex;
     return !!c && (!!c.run || this.bridgeRecent());
+  }
+
+  /** Há como entregar ao Antigravity: servidor compartilhado (`agy server`) ativo. */
+  antigravityAvailable(): boolean {
+    return !!this.opts.antigravity && this.agyReady;
+  }
+
+  /** Sonda se `agy server` está rodando e atualiza `canMessage` quando muda. */
+  async refreshAntigravity(force = false): Promise<boolean> {
+    const cfg = this.opts.antigravity;
+    if (this.stopped || !cfg || this.agyProbing) return this.agyReady;
+    const now = this.now();
+    const every = cfg.probeMs ?? SERVER_PROBE_EVERY_MS;
+    if (!force && now - this.agyProbeAt < every) return this.agyReady;
+    this.agyProbing = true;
+    this.agyProbeAt = now;
+    try {
+      const ok = await cfg.probe();
+      if (!this.stopped && ok !== this.agyReady) {
+        this.agyReady = ok;
+        this.opts.office.markDirty();
+      }
+      return this.agyReady;
+    } catch {
+      return this.agyReady;
+    } finally {
+      this.agyProbing = false;
+    }
   }
 
   /**
@@ -320,7 +381,7 @@ export class MessageRegistry {
     if (reason) return { error: 'unavailable', reason };
     // Comando de painel do Claude Code: abriria um menu no terminal da sessão, longe de quem mandou (o texto fica na
     // caixa). No Codex não há comandos de barra por aqui: o texto vai como mensagem comum.
-    const panel = agent.provider === 'codex' ? undefined : panelCommandReason(text, this.commandSource(agentId, text));
+    const panel = agent.provider === 'codex' || agent.provider === 'antigravity' ? undefined : panelCommandReason(text, this.commandSource(agentId, text));
     if (panel) return { error: 'unavailable', reason: panel };
     let open = 0;
     for (const e of this.messages.values()) if (e.msg.agentId === agentId && !isFinal(e)) open++;
@@ -340,10 +401,12 @@ export class MessageRegistry {
     const entry: Entry = { msg: { id, agentId, status: 'queued', createdAt: now, updatedAt: now }, text, activity: describeMessage(text), target: agent.sessionId };
     if (demo) entry.demo = true;
     else if (real?.provider === 'codex') entry.codex = true;
+    else if (real?.provider === 'antigravity') entry.antigravity = true;
     this.messages.set(id, entry);
     const out = { ...entry.msg };
     if (files.length) this.attach(entry, files);
     else if (entry.codex) this.pumpCodex();
+    else if (entry.antigravity) this.pumpAntigravity();
     return { message: out };
   }
 
@@ -375,7 +438,7 @@ export class MessageRegistry {
     const out: InboxMessage[] = [];
     for (const e of this.messages.values()) {
       if (out.length >= INBOX_BATCH) break;
-      if (e.demo || e.codex || e.preparing || e.msg.agentId !== agent.id || e.msg.status !== 'queued' || e.target !== session) continue;
+      if (e.demo || e.codex || e.antigravity || e.preparing || e.msg.agentId !== agent.id || e.msg.status !== 'queued' || e.target !== session) continue;
       this.setStatus(e, 'sent', now);
       e.session = session;
       e.sentAt = now;
@@ -424,7 +487,7 @@ export class MessageRegistry {
     const now = this.now();
     for (const x of ackResults(r)) {
       const e = this.messages.get(x.id);
-      if (!e || e.demo || e.codex || e.session !== session) continue;
+      if (!e || e.demo || e.codex || e.antigravity || e.session !== session) continue;
       if (e.msg.status !== 'sent' && !(e.msg.status === 'failed' && e.late)) continue;
       if (x.ok) this.finish(e, 'delivered', now);
       else this.fail(e, now, x.error ?? ERR_REFUSED);
@@ -501,9 +564,13 @@ export class MessageRegistry {
       if (!present(a)) this.fail(e, now, ERR_GONE);
       else if (e.msg.status === 'queued' && a.sessionId !== e.target) this.fail(e, now, ERR_SESSION_CHANGED);
       else if (e.msg.status === 'queued' && now - e.msg.createdAt >= this.queuedTimeoutMs) {
-        this.fail(e, now, !e.codex ? ERR_NOT_FETCHED : this.opts.codex?.run ? ERR_CODEX_SLOW : ERR_CODEX_NOT_FETCHED);
+        this.fail(
+          e,
+          now,
+          e.antigravity ? ERR_ANTIGRAVITY_SLOW : !e.codex ? ERR_NOT_FETCHED : this.opts.codex?.run ? ERR_CODEX_SLOW : ERR_CODEX_NOT_FETCHED,
+        );
       } else if (e.msg.status === 'sent' && now - (e.sentAt ?? now) >= this.sentTimeoutMs) {
-        this.fail(e, now, e.codex ? ERR_CODEX_NOT_CONFIRMED : ERR_NOT_CONFIRMED);
+        this.fail(e, now, e.antigravity ? ERR_ANTIGRAVITY_REFUSED : e.codex ? ERR_CODEX_NOT_CONFIRMED : ERR_NOT_CONFIRMED);
         e.late = true;
       }
     }
@@ -520,6 +587,8 @@ export class MessageRegistry {
       if (!this.opts.codex?.run) this.opts.office.markDirty();
     }
     this.pumpCodex();
+    this.pumpAntigravity();
+    void this.refreshAntigravity(false);
   }
 
   // ---------------------------------------------------------------- internos
@@ -551,6 +620,7 @@ export class MessageRegistry {
         if ('error' in r) return this.fail(e, this.now(), tr('não deu para gravar os anexos: {0}', [truncate(r.error, ERROR_MAX)]));
         e.text = messageWithAttachments(e.text, r);
         if (e.codex) this.pumpCodex();
+        else if (e.antigravity) this.pumpAntigravity();
       });
   }
 
@@ -607,6 +677,47 @@ export class MessageRegistry {
     if (r.ok) this.finish(e, 'delivered', now);
     else this.fail(e, now, truncate(r.error, ERROR_MAX) || ERR_CODEX_REFUSED);
     this.pumpCodex();
+  }
+
+  /** Modo Node: entrega ao Antigravity pelo servidor compartilhado (`agy --server --conversation=... --print=...`). */
+  private pumpAntigravity(): void {
+    const run = this.opts.antigravity?.run;
+    if (!run) return;
+    const busy = new Set<string>();
+    for (const e of this.messages.values()) if (e.antigravity && e.msg.status === 'sent') busy.add(e.msg.agentId);
+    const now = this.now();
+    for (const e of this.messages.values()) {
+      if (!e.antigravity || e.preparing || e.msg.status !== 'queued' || busy.has(e.msg.agentId)) continue;
+      busy.add(e.msg.agentId);
+      const a = this.opts.office.get(e.msg.agentId);
+      if (!present(a)) {
+        this.fail(e, now, ERR_GONE);
+        continue;
+      }
+      if (a.sessionId !== e.target) {
+        this.fail(e, now, ERR_SESSION_CHANGED);
+        continue;
+      }
+      this.setStatus(e, 'sent', now);
+      e.sentAt = now;
+      e.via = 'node';
+      run({ conversationId: a.sessionId, text: e.text, cwd: a.roomId.startsWith('/') ? a.roomId : undefined }).then(
+        (r) => this.antigravityDone(e, r),
+        (err: unknown) => this.antigravityDone(e, { ok: false, error: errMsg(err) }),
+      );
+    }
+  }
+
+  private antigravityDone(e: Entry, r: AntigravityMessageResult): void {
+    if (this.messages.get(e.msg.id) !== e) return;
+    if (e.msg.status !== 'sent' && !(e.msg.status === 'failed' && e.late)) return;
+    const now = this.now();
+    if (r.ok) this.finish(e, 'delivered', now);
+    else {
+      this.fail(e, now, truncate(r.error, ERROR_MAX) || ERR_ANTIGRAVITY_REFUSED);
+      void this.refreshAntigravity(true);
+    }
+    this.pumpAntigravity();
   }
 
   private setStatus(e: Entry, status: OutboxMessage['status'], now: number): void {

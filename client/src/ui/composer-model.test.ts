@@ -11,6 +11,8 @@ import {
   MESSAGE_FILE_MAX_BYTES,
   MESSAGE_FILES_MAX,
   moveActive,
+  ANTIGRAVITY_SERVER_HINT,
+  ANTIGRAVITY_TIMEOUT_ERROR,
   CODEX_BRIDGE_HINT,
   CODEX_TIMEOUT_ERROR,
   composerMode,
@@ -60,6 +62,13 @@ describe('caixa de mensagem (peças puras)', () => {
   it('composerMode: pronta só para principal presente com o plugin, recurso ligado e página local', () => {
     expect(composerMode(agent(), ON)).toEqual({ kind: 'ready' });
     expect(composerMode(agent({ provider: 'grok' }), ON)).toMatchObject({ kind: 'off' });
+    expect(composerMode(agent({ provider: 'antigravity' }), ON)).toEqual({ kind: 'ready' });
+    expect(composerMode(agent({ provider: 'antigravity', canMessage: undefined }), ON)).toEqual({ kind: 'hint', text: ANTIGRAVITY_SERVER_HINT });
+    expect(composerMode(agent({ provider: 'antigravity' }), { ...ON, enabled: false })).toEqual({ kind: 'off', text: 'Para responder, use o terminal do agy' });
+    expect(composerTip('antigravity')).toMatch(/agy server/);
+    expect(sendStatusText({ phase: 'queued', at: 0 }, 0, 'antigravity')).toMatch(/Antigravity/);
+    expect(sendStatusText({ phase: 'delivered', at: 0 }, 1_000, 'antigravity')).toMatch(/Antigravity/);
+    expect(timeoutError('antigravity')).toBe(ANTIGRAVITY_TIMEOUT_ERROR);
     for (const status of ['working', 'waiting', 'shell'] as const) expect(composerMode(agent({ status }), ON).kind).toBe('ready');
     // Recurso ligado, mas a sessão sem o plugin: a dica de instalação.
     expect(composerMode(agent({ canMessage: undefined }), ON)).toEqual({ kind: 'hint', text: PLUGIN_HINT });

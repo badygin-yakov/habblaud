@@ -36,6 +36,7 @@ import { createPushService } from './push/service';
 import { PermissionRegistry } from './permissions/registry';
 import { codexAccountOf } from './codex/http';
 import { HOOK_KEY_FILE, loadHookKey } from './codex/key';
+import { createAntigravityMessageRunner, probeAgyServer } from './messages/antigravity';
 import { createCodexQueueRunner, findCodexBin } from './messages/codex';
 import { createMessageRoutes } from './messages/http';
 import { MessageRegistry } from './messages/registry';
@@ -47,6 +48,10 @@ import { CodexHistory } from './sources/codex/history';
 import { CodexSource } from './sources/codex/source';
 import { discoverGrokDirs } from './sources/grok/accounts';
 import { GrokSource } from './sources/grok/source';
+import { discoverAntigravityDirs } from './sources/antigravity/accounts';
+import { AntigravityHistory } from './sources/antigravity/history';
+import { AntigravitySource } from './sources/antigravity/source';
+import { findAgyBin } from './sources/antigravity/usage';
 import { OpenCodeSource } from './sources/opencode/source';
 import { ExternalSource } from './sources/external/source';
 import { createBuildReader, readBuildInfo } from './build';
@@ -164,6 +169,21 @@ if (codex) agents.add(codex);
 const grokDirs = config.grok ? discoverGrokDirs(process.env, config.home) : [];
 const grok = grokDirs.length ? new GrokSource({ accounts, office, dirs: grokDirs, env: process.env, home: config.home }) : undefined;
 if (grok) agents.add(grok);
+// Fonte do Google Antigravity (CLI `agy`, Antigravity 2.0 / IDE, sources/antigravity/): pastas ~/.gemini/antigravity* e
+// eventos dos hooks em POST /api/antigravity/events; HABBLAUD_ANTIGRAVITY=0 desliga.
+const antigravityDirs = config.antigravity ? discoverAntigravityDirs(process.env, config.home) : [];
+const antigravity = config.antigravity
+  ? new AntigravitySource({
+      accounts,
+      office,
+      dirs: antigravityDirs,
+      dataDir: config.dataDir,
+      env: process.env,
+      home: config.home,
+      ttlMin: config.antigravityTtlMin,
+    })
+  : undefined;
+if (antigravity) agents.add(antigravity);
 // Fonte do OpenCode (sources/opencode/): desligada por padrão; liga com HABBLAUD_OPENCODE_URL (ver config.ts).
 const opencode = config.opencode ? new OpenCodeSource({ accounts, office, config: config.opencode }) : undefined;
 if (opencode) agents.add(opencode);
@@ -246,6 +266,15 @@ const history = config.terminal
   ? new HistorySet([new SessionHistory({ accounts: () => accounts.entries(), openAgentOf: (acc, sid) => openMainAgent(office.list(), acc, sid) })])
   : undefined;
 if (history && codex) history.add(new CodexHistory({ accounts: () => accounts.entriesOf('codex'), openAgentOf: (acc, sid) => openMainAgent(office.list(), acc, sid) }));
+if (history && antigravity) {
+  history.add(
+    new AntigravityHistory({
+      accounts: () => accounts.entriesOf('antigravity'),
+      openAgentOf: (acc, sid) => openMainAgent(office.list(), acc, sid),
+      dataDir: config.dataDir,
+    }),
+  );
+}
 // Último estado do agente de cada sessão: entregas de quem já saiu do escritório (sem agentId) mantêm nome e avatar.
 // shortcut: só em memória, some ao reiniciar o servidor; persistir se isso incomodar.
 const seenAgents = new Map<string, AgentInfo>();
@@ -340,6 +369,7 @@ permissions?.setParallelSink(codexAppServer);
 // fora do Docker o próprio servidor roda o comando (HABBLAUD_CODEX_BIN ou `codex` do PATH); no Docker, o auxiliar do
 // host (npm run codex:bridge).
 const codexBin = config.messages && !config.inDocker ? findCodexBin(process.env) : undefined;
+const agyBin = config.messages && !config.inDocker && antigravity ? findAgyBin(process.env, config.home) : undefined;
 // Terminal interativo e Novo agente: os dois rodam o Claude Code neste computador, então pedem a mesma liberação,
 // HABBLAUD_PTY=1 (aceita os mesmos valores do HABBLAUD_TERMINAL).
 const ptyFlag = process.env.HABBLAUD_PTY?.trim();
@@ -381,6 +411,12 @@ const messages = config.messages
         run: codexBin ? createCodexQueueRunner(codexBin) : undefined,
         homeOf: (account) => accounts.entriesOf('codex').find((e) => e.id === account)?.detected.configDir,
       },
+      antigravity: agyBin
+        ? {
+            run: createAntigravityMessageRunner(agyBin),
+            probe: () => probeAgyServer(agyBin),
+          }
+        : undefined,
     })
   : undefined;
 late.messages = messages;
@@ -503,6 +539,7 @@ const api = createApiHandler({
     return projectSizes(groupProjects({ rooms: snap.rooms.filter((r) => !isDemoId(r.id)), agents: [] }).map((g) => g.root));
   },
   externalLive: external,
+  antigravityLive: antigravity,
   codexHookKey,
   stats,
   updates,
@@ -638,6 +675,16 @@ server.listen(config.port, config.host, () => {
     log.info(tr('   Grok Build: {0} conta(s), {1} sessão(ões) aberta(s).', [grokDirs.length, open]));
   } else {
     log.info(tr('   Grok Build: {0}.', [config.grok ? tr('nenhuma pasta do Grok Build encontrada (defina HABBLAUD_GROK_DIRS)') : tr('desligado (HABBLAUD_GROK=0)')]));
+  }
+  if (antigravity) {
+    const open = antigravity.sources().reduce((n, s) => n + s.sessions, 0);
+    log.info(
+      antigravityDirs.length
+        ? tr('   Antigravity: {0} conta(s), {1} sessão(ões) aberta(s) · hooks: POST /api/antigravity/events (npm run antigravity:install).', [antigravityDirs.length, open])
+        : tr('   Antigravity: aguardando hooks em POST /api/antigravity/events (npm run antigravity:install).'),
+    );
+  } else {
+    log.info(tr('   Antigravity: desligado (HABBLAUD_ANTIGRAVITY=0).'));
   }
   const oc = config.opencode;
   if (oc) log.info(tr('   OpenCode: ligado em {0} ({1}).', [oc.url, oc.password ? tr('com senha') : tr('sem senha')]));

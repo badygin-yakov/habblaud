@@ -77,7 +77,7 @@ festa) ou 10 min. Push só avisa. O mesmo CI visto de novo em 2 min não repete 
 | `GET /api/stats/days?tz=<IANA>` | `StatsDaysResponse`: dias com dados reais (e do demo, se ligado), mais recente primeiro |
 | `GET /api/timeline/days` | `{recording, days:[{day, bytes, from, to}]}`: dias gravados para o timelapse, do mais recente ao mais antigo |
 | `GET /api/timeline/:dia` | o arquivo do dia (`AAAA-MM-DD`) em JSONL (`application/x-ndjson`, gzip se aceito); 400 para dia inválido, 404 sem gravação |
-| `GET /api/health` | `{ok, version, demo, docker, terminal, permissions, messages, updates:{state, latest, available}, sources, accounts:[{id, usageStatus}]}` |
+| `GET /api/health` | `{ok, version, demo, docker, terminal, permissions, messages, updates:{state, latest, available}, sources, accounts:[{id, usageStatus}], antigravityEvents}` |
 | `POST /api/demo` | `{enabled: boolean}` liga/desliga agentes simulados (misturados aos reais) |
 | `GET /api/mod/summary?account=&session=` | `ModSummary` para o mod do Claude Code: `{version, agents, working, waiting:[{id, name, room, account, waitingFor, since, answerable}]}`, sem o demo e sem a sessão de quem pergunta (ver abaixo) |
 | `GET /api/updates` | `{version, ...UpdateStatus}`: versão em uso e o resultado da verificação de versão nova (ver abaixo) |
@@ -495,6 +495,18 @@ Ligado só com `HABBLAUD_OPENCODE_URL`. A fonte (`sources/opencode/`, `provider:
 - **Queda**: a primeira falha avisa uma vez; os agentes saem depois de 15 s sem servidor e voltam com ele. A espera de reconexão cresce de 1 s a 30 s; stream mudo por 120 s conta como queda.
 - `transcriptPathOf` é `undefined` (não há transcrição no disco). O terminal fica para a próxima etapa.
 
+## Antigravity
+
+A CLI `agy` / IDE do **Google Antigravity** (`~/.gemini/antigravity-cli`, `~/.gemini/antigravity` ou `~/.gemini/antigravity-ide`). A fonte (`sources/antigravity/`, `provider: 'antigravity'`) combina hooks locais (`POST /api/antigravity/events`) e leitura somente leitura de `brain/<conversationId>/.system_generated/logs/transcript.jsonl`. `HABBLAUD_ANTIGRAVITY=0` desliga; `HABBLAUD_ANTIGRAVITY_DIRS` substitui a detecção; `HABBLAUD_ANTIGRAVITY_TTL` (padrão 30 min) controla o prazo sem eventos/escritas.
+
+- **Contas** (`sources/antigravity/accounts.ts`): `HABBLAUD_ANTIGRAVITY_DIRS`, `ANTIGRAVITY_HOME` e `~/.gemini/antigravity*` com cara de Antigravity (`brain/` ou `presence/`). Arquivos de auth (`antigravity-oauth-token`, `settings.json`, `history.jsonl`, bancos SQLite) nunca são abertos.
+- **Hooks** (`mod/habblaud-antigravity/hook.mjs`, instalado na chave `"habblaud"` de `~/.gemini/config/hooks.json` via `npm run antigravity:install`): `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse` e `Stop` enviam o payload para `POST /api/antigravity/events` (timeout de 400 ms; só aceito pelo próprio computador) e gravam metadados mínimos (`cwd`, `model`, `transcriptPath`, `lastSeenAt`) em `<dataDir>/antigravity-sessions/<conversationId>.json` para sobreviver a reinícios do Habblaud. Sempre devolve `{}` (ou `{"decision":"stop"}` no `Stop`) e sai com código 0.
+- **Transcript e terminal** (`transcript.ts`, `terminal.ts`, `tools.ts`): segue `transcript.jsonl` com `FileTail` para tokens (`input_tokens` + `cache_read_tokens`, `output_tokens`), modelo, tarefas (`update_steps`), perguntas (`ask_question` → `waiting`), atividades e subagentes criados por `invoke_subagent`. Como no `transcript.jsonl` os valores de `tool_calls[].args` são strings serializadas em JSON, `parseToolArgs` desfaz essa camada automaticamente.
+- **Histórico** (`history.ts`): lista as conversas dos últimos 7 dias em `brain/*/…/transcript.jsonl`, com `open: true` para sessões abertas no escritório e visualização completa no terminal (`createAntigravityTerminalParser`).
+- **Cotas do plano** (`usage.ts`): consulta `agy usage --json` de forma assíncrona (na subida, a cada 5 min e ao fim de turno com limite de 1×/min) fora do Docker e alimenta o cartão de uso (5 h e semanal de Gemini Models + grupos extras como Claude/GPT na dica). `HABBLAUD_ANTIGRAVITY_USAGE=0` desliga; `HABBLAUD_ANTIGRAVITY_BIN` escolhe o executável `agy`.
+- **Mensagens pelo escritório** (`messages/antigravity.ts`): só ficam habilitadas (`canMessage: true`) fora do Docker quando `agy server status` confirma que o servidor compartilhado (`agy server start`) está ativo; cada mensagem vai por `agy --server --conversation=<id> --prompt-interactive=<texto>`, e o TUI conectado ao servidor recebe o turno ao vivo.
+- **Fora**: nunca sobe ao Habblaud World (`projection.ts`).
+
 ## Habblaud World
 
 Ligado por padrão, apontando para `server.habblaud.com` (`DEFAULT_WORLD_URL` em `config.ts`); nada sai do computador
@@ -625,6 +637,11 @@ em `shared/world/city.ts` (fonte da verdade; o servidor do mundo guarda a cópia
 | `HABBLAUD_CODEX_DIRS` | — | pastas do Codex separadas por vírgula; substitui a detecção (`CODEX_HOME` e `~/.codex*`) |
 | `HABBLAUD_GROK` | ligado | `0` desliga a fonte do Grok Build |
 | `HABBLAUD_GROK_DIRS` | — | pastas do Grok Build separadas por vírgula; substitui a detecção (`GROK_HOME` e `~/.grok*`) |
+| `HABBLAUD_ANTIGRAVITY` | ligado | `0` desliga a fonte do Antigravity |
+| `HABBLAUD_ANTIGRAVITY_DIRS` | — | pastas do Antigravity separadas por vírgula; substitui a detecção (`ANTIGRAVITY_HOME` e `~/.gemini/antigravity*`) |
+| `HABBLAUD_ANTIGRAVITY_TTL` | `30` | minutos sem eventos ou escrita no transcript antes de uma sessão do Antigravity sair (1 a 1440) |
+| `HABBLAUD_ANTIGRAVITY_USAGE` | ligado (fora do Docker) | `0` desliga a consulta de cotas via `agy usage --json` |
+| `HABBLAUD_ANTIGRAVITY_BIN` | `agy` do PATH | caminho do binário `agy` usado para consultar cotas |
 | `HABBLAUD_CODEX_BIN` | `codex` do PATH | binário do Codex para o `codex queue` (modo Node e `npm run codex:bridge`) |
 | `HABBLAUD_OPENCODE_URL` | — | origem do `opencode serve` (por exemplo `http://127.0.0.1:4096`); sem ela o OpenCode fica desligado. Só a origem: sem usuário, caminho nem parâmetros |
 | `HABBLAUD_OPENCODE_PASSWORD_FILE` | — | arquivo com a senha do servidor (basic auth, usuário `opencode`); vence `HABBLAUD_OPENCODE_PASSWORD` |

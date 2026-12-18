@@ -367,6 +367,22 @@ describe('projeção: regras', () => {
     expect(JSON.stringify(u)).not.toContain('grok');
   });
 
+  it('agentes do Antigravity ficam fora: o protocolo não tem essa ferramenta, e eles não saem rotulados como Claude', () => {
+    const rooms = [room('/p/claude'), room('/p/agy')];
+    const agents = [
+      agent('m1', '/p/claude'),
+      agent('a1', '/p/agy', { provider: 'antigravity', account: 'antigravity-cli' }),
+      agent('a2', '/p/claude', { kind: 'sub', provider: 'antigravity', parentId: 'a1', account: 'antigravity-cli' }),
+    ];
+    const ids = new FakeIds();
+    const u = project(input(rooms, agents), ids, NOW);
+    expect(validate(u)).toEqual([]);
+    expect(agentsOf(u).map((a) => a.provider)).toEqual(['claude']);
+    expect(u.floors).toHaveLength(1);
+    expect(JSON.stringify(u)).not.toContain('/p/agy');
+    expect(JSON.stringify(u)).not.toContain('antigravity');
+  });
+
   it('tokens só com tokensVisible, arredondados a 2 algarismos', () => {
     const base = input([room('/p/a')], [agent('m1', '/p/a')], { tokens: { day: 1_234_567, week: 98_765_432.7 } });
     expect(project(base, new FakeIds(), NOW).tokens).toEqual({ day: 1_200_000, week: 99_000_000 });

@@ -84,8 +84,11 @@ describe('ferramenta (Claude Code ou Codex)', () => {
   it('escritório vazio: a conta do OpenCode não entra nos atalhos (a dica não muda por causa dela)', () => {
     const c = { short: 'C' };
     const o = { short: 'O', provider: 'opencode' as const };
+    const a = { short: 'A', provider: 'antigravity' as const };
     expect(emptyOfficeHint([c, o])).toBe(emptyOfficeHint([c]));
     expect(emptyOfficeHint([o])).toBe(emptyOfficeHint([]));
+    expect(emptyOfficeHint([c, a])).toBe(emptyOfficeHint([c]));
+    expect(fallbackShort('antigravity', 'antigravity')).toBe('A');
   });
 
   it('relógio de 1 s enquanto há pedido do hook do Codex esperando (o do canal paralelo não tem prazo nem contador)', () => {

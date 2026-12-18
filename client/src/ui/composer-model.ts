@@ -11,6 +11,8 @@ import { tr } from '../../../shared/i18n';
 export const PLUGIN_HINT = tr('Para mandar mensagens daqui: npm run mod:install (plugin habblaud-mensagens)');
 /** A mesma dica para um agente do Codex sem entregador (no modo Node o próprio servidor entrega). */
 export const CODEX_BRIDGE_HINT = tr('Para mandar mensagens ao Codex: com o Habblaud no Docker, deixe npm run codex:bridge rodando; no modo Node funciona sozinho');
+/** Dica para um agente do Antigravity quando o servidor compartilhado (`agy server`) não está rodando. */
+export const ANTIGRAVITY_SERVER_HINT = tr('Para mandar mensagens ao Antigravity: inicie o servidor compartilhado com agy server start (fora do Docker)');
 
 /**
  * - ready: dá para mandar (principal com o plugin conectado, recurso ligado, página local);
@@ -34,17 +36,27 @@ export function composerMode(agent: AgentInfo | undefined, env: ComposerEnv): Co
   if (!agent || agent.status === 'offline' || agent.status === 'done') return { kind: 'off', text: tr('Sessão encerrada') };
   if (agent.provider === 'grok') return { kind: 'off', text: tr('O Grok Build não recebe mensagens pelo escritório: escreva no terminal do grok') };
   const codex = agent.provider === 'codex';
-  if (!env.enabled) return { kind: 'off', text: codex ? tr('Para responder, use o Codex') : tr('Para responder, use o terminal do Claude Code') };
+  const agy = agent.provider === 'antigravity';
+  if (!env.enabled) {
+    return {
+      kind: 'off',
+      text: codex ? tr('Para responder, use o Codex') : agy ? tr('Para responder, use o terminal do agy') : tr('Para responder, use o terminal do Claude Code'),
+    };
+  }
   if (!env.local) return { kind: 'off', text: tr('Para mandar mensagens por aqui, abra o Habblaud por http://localhost (ou 127.0.0.1)') };
-  if (!agent.canMessage) return { kind: 'hint', text: codex ? CODEX_BRIDGE_HINT : PLUGIN_HINT };
+  if (!agent.canMessage) return { kind: 'hint', text: codex ? CODEX_BRIDGE_HINT : agy ? ANTIGRAVITY_SERVER_HINT : PLUGIN_HINT };
   return { kind: 'ready' };
 }
 
 /** Dica embaixo da caixa (gaveta): como a mensagem entra na sessão. */
 export function composerTip(provider: Provider = 'claude'): string {
-  return provider === 'codex'
-    ? tr('Entra na fila da sessão e vira o próximo prompt quando o Codex terminar o que está fazendo. Enter manda; Shift+Enter quebra a linha.')
-    : tr('Entra na sessão como se você tivesse digitado. Enter manda; Shift+Enter quebra a linha.');
+  if (provider === 'codex') {
+    return tr('Entra na fila da sessão e vira o próximo prompt quando o Codex terminar o que está fazendo. Enter manda; Shift+Enter quebra a linha.');
+  }
+  if (provider === 'antigravity') {
+    return tr('Vai para a conversa pelo servidor compartilhado (agy server). Enter manda; Shift+Enter quebra a linha.');
+  }
+  return tr('Entra na sessão como se você tivesse digitado. Enter manda; Shift+Enter quebra a linha.');
 }
 
 /** Dica dos anexos (gravados no computador da sessão; a mensagem leva os caminhos). */
@@ -229,11 +241,16 @@ export const DELIVERED_SHOW_MS = 12_000;
 export function sendStatusText(s: SendState | undefined, now: number, provider: Provider = 'claude'): string {
   if (!s) return '';
   const codex = provider === 'codex';
+  const agy = provider === 'antigravity';
   switch (s.phase) {
     case 'sending':
       return tr('Enviando…');
     case 'queued':
-      return codex ? tr('Na fila: entregando ao Codex…') : tr('Na fila: esperando a sessão buscar a mensagem…');
+      return codex
+        ? tr('Na fila: entregando ao Codex…')
+        : agy
+          ? tr('Na fila: entregando ao Antigravity…')
+          : tr('Na fila: esperando a sessão buscar a mensagem…');
     case 'sent':
       return tr('Entregando à sessão…');
     case 'delivered':
@@ -242,7 +259,9 @@ export function sendStatusText(s: SendState | undefined, now: number, provider: 
       if (now - s.at >= DELIVERED_SHOW_MS) return '';
       return codex
         ? tr('Entregue ✓ na fila da sessão: entra quando o Codex terminar o que está fazendo (até ~10 s)')
-        : tr('Entregue ✓ (se o agente estiver ocupado, entra quando ele terminar)');
+        : agy
+          ? tr('Entregue ✓ enviada ao servidor compartilhado do Antigravity')
+          : tr('Entregue ✓ (se o agente estiver ocupado, entra quando ele terminar)');
     case 'rejected':
       return tr('Não foi possível mandar: {0}', [s.error ?? tr('erro desconhecido')]);
     case 'failed':
@@ -263,9 +282,12 @@ export function pollDelay(elapsed: number): number {
 export const LOST_ERROR = tr('o Habblaud não conhece mais esta mensagem (ele reiniciou?)');
 export const TIMEOUT_ERROR = tr('sem notícia da entrega: confira no terminal do Claude Code');
 export const CODEX_TIMEOUT_ERROR = tr('sem notícia da entrega: confira no Codex');
+export const ANTIGRAVITY_TIMEOUT_ERROR = tr('sem notícia da entrega: confira no terminal do agy');
 export const OFFLINE_ERROR = tr('não foi possível falar com o Habblaud');
 
 /** Prazo da consulta acabou sem notícia: onde conferir. */
 export function timeoutError(provider: Provider = 'claude'): string {
-  return provider === 'codex' ? CODEX_TIMEOUT_ERROR : TIMEOUT_ERROR;
+  if (provider === 'codex') return CODEX_TIMEOUT_ERROR;
+  if (provider === 'antigravity') return ANTIGRAVITY_TIMEOUT_ERROR;
+  return TIMEOUT_ERROR;
 }

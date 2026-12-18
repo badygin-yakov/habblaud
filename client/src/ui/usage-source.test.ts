@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountInfo } from '../../../shared/types';
-import { cardState, codexUsageNote, showsUsageAge, sourceLabel, usageCardAccounts, usageMessage, usageMeters, usageSubtitle, windowLabel } from './usage';
+import { antigravityUsageNote, cardState, codexUsageNote, showsUsageAge, sourceLabel, usageCardAccounts, usageMessage, usageMeters, usageSubtitle, windowLabel } from './usage';
 
 const MIN = 60_000;
 type Acc = Pick<AccountInfo, 'usage' | 'usageStatus' | 'provider' | 'email' | 'plan' | 'configDir'>;
@@ -14,6 +14,7 @@ describe('sourceLabel', () => {
     expect(sourceLabel({ source: 'statusline', fetchedAt: 0 })).toBe('ao vivo (statusline do Claude Code)');
     expect(sourceLabel({ source: 'cache', fetchedAt: 0 })).toBe('cache do /usage do Claude Code');
     expect(sourceLabel({ source: 'codex', fetchedAt: 0 })).toBe('arquivos do Codex');
+    expect(sourceLabel({ source: 'antigravity', fetchedAt: 0 })).toBe('agy usage (Antigravity)');
   });
 });
 
@@ -52,14 +53,20 @@ describe('cartão de uso de uma conta do Codex', () => {
 });
 
 describe('painel de uso', () => {
-  it('a conta do OpenCode não ganha cartão (nem o "Como ativar" do mod)', () => {
+  it('as contas do OpenCode e do Grok Build não ganham cartão; Claude, Codex e Antigravity ganham', () => {
     const accounts = [
       { id: '.claude', provider: 'claude' as const },
       { id: 'opencode', provider: 'opencode' as const },
       { id: '.grok', provider: 'grok' as const },
+      { id: 'antigravity-cli', provider: 'antigravity' as const },
       { id: '.codex', provider: 'codex' as const },
     ];
-    expect(usageCardAccounts(accounts).map((a) => a.id)).toEqual(['.claude', '.codex']);
+    expect(usageCardAccounts(accounts).map((a) => a.id)).toEqual(['.claude', 'antigravity-cli', '.codex']);
+    const agy: Acc = { provider: 'antigravity', usageStatus: 'ok', configDir: '~/.gemini/antigravity-cli' };
+    expect(usageSubtitle(agy)).toBe('Antigravity');
+    expect(usageMessage(agy)).toEqual(['sem dados ainda', 'sem dados']);
+    expect(antigravityUsageNote(agy, 0)).toMatch(/agy usage/);
+    expect(showsUsageAge({ ...agy, usage: { source: 'antigravity', fiveHour: win, fetchedAt: 0 } })).toBe(true);
   });
 });
 

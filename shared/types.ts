@@ -17,10 +17,12 @@ export type AgentKind = 'main' | 'sub';
  * - opencode: OpenCode (servidor `opencode serve`, API v2; fonte em sources/opencode/);
  * - grok: Grok Build, a CLI `grok` (pasta ~/.grok / GROK_HOME; fonte em sources/grok/). O editor e os cloud agents
  *   não entram por aqui;
+ * - antigravity: Google Antigravity (CLI `agy`, Antigravity 2.0 / IDE; pasta ~/.gemini/antigravity* e hooks em
+ *   ~/.gemini/config/hooks.json; fonte em sources/antigravity/);
  * - external: agente de uma ferramenta sem suporte próprio, que entra mandando eventos para
  *   POST /api/external/events (server/sources/external/source.ts). Uma conta por ferramenta: o nome dela é o da conta.
  */
-export type Provider = 'claude' | 'codex' | 'opencode' | 'grok' | 'external';
+export type Provider = 'claude' | 'codex' | 'opencode' | 'grok' | 'antigravity' | 'external';
 
 /**
  * Estado de alto nível de um agente — é o que dirige o comportamento do personagem.
@@ -345,6 +347,13 @@ export interface UsageWindowInfo {
   resetsAt?: number;
 }
 
+/** Grupo secundário de cota (Antigravity: ex.: "Claude and GPT models" na dica do cartão). */
+export interface UsageGroupInfo {
+  name: string;
+  fiveHour?: UsageWindow;
+  sevenDay?: UsageWindow;
+}
+
 export interface AccountUsage {
   /** Sessão de 5 horas. */
   fiveHour?: UsageWindow;
@@ -353,13 +362,14 @@ export interface AccountUsage {
   sevenDayOpus?: UsageWindow;
   sevenDaySonnet?: UsageWindow;
   /**
-   * Origem dos números (todas são arquivos locais gravados pela própria ferramenta):
+   * Origem dos números (fontes locais da própria ferramenta):
    * - 'statusline': capturado ao vivo e gravado em ~/.habblaud/usage/<conta>.json pelo mod do Habblaud
    *   (mod/habblaud, recomendado) ou pelo scripts/statusline-tap.mjs (campo rate_limits do statusline);
    * - 'cache': `cachedUsageUtilization` gravado pelo próprio Claude Code (atualiza quando alguém roda /usage);
-   * - 'codex': `rate_limits` dos arquivos de sessão do Codex (só se renovam enquanto alguma sessão roda).
+   * - 'codex': `rate_limits` dos arquivos de sessão do Codex (só se renovam enquanto alguma sessão roda);
+   * - 'antigravity': `agy usage --json` consultado localmente pelo servidor.
    */
-  source: 'cache' | 'statusline' | 'codex';
+  source: 'cache' | 'statusline' | 'codex' | 'antigravity';
   /** Quem gravou o arquivo ao vivo ('statusline'): o mod do Habblaud no Claude Code ou o tap de statusline. */
   via?: 'mod' | 'tap';
   /**
@@ -367,8 +377,10 @@ export interface AccountUsage {
    * esgotados). Não é "0% usado": as janelas ficam ausentes.
    */
   noQuota?: boolean;
-  /** Codex: os medidores que o plano tem, na ordem dos rate_limits (primary, secondary). Ausente = use fiveHour/sevenDay. */
+  /** Codex/Antigravity: os medidores que o plano tem, na ordem de exibição. Ausente = use fiveHour/sevenDay. */
   windows?: UsageWindowInfo[];
+  /** Grupos adicionais de cota (ex.: modelos de terceiros no Antigravity), mostrados na dica do cartão. */
+  extraGroups?: UsageGroupInfo[];
   /** Quando os números foram obtidos na origem (epoch ms). */
   fetchedAt: number;
 }

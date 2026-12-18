@@ -14,7 +14,7 @@ import type { UiContext } from './context';
 import { h, KeyedList, setAttr, setHidden, setStyleVar, setText, setTitle, setVariant } from './dom';
 import { compactDuration, FIVE_HOURS_MS, formatDuration, relativeTime, usageLevel, usageWindowView, WEEK_MS, type UsageWindowView } from './format';
 import { ICONS } from './icons';
-import { isCodex } from './provider';
+import { isAntigravity, isCodex } from './provider';
 import { usageRowFits } from './usage-row';
 import { createAccountChip, createProviderTag, updateAccountChip, updateProviderTag } from './widgets';
 import { tr } from '../../../shared/i18n';
@@ -23,6 +23,7 @@ export const SOURCE_LABEL: Record<NonNullable<AccountInfo['usage']>['source'], s
   cache: tr('cache do /usage do Claude Code'),
   statusline: tr('ao vivo (statusline do Claude Code)'),
   codex: tr('arquivos do Codex'),
+  antigravity: tr('agy usage (Antigravity)'),
 };
 
 /** Origem para mostrar: o arquivo ao vivo pode ter sido gravado pelo mod do Habblaud ou pelo tap. */
@@ -234,17 +235,18 @@ export function cardState(a: Pick<AccountInfo, 'usage' | 'usageStatus'>): CardSt
   return a.usageStatus === 'ok' ? 'ok' : 'stale';
 }
 
-/** A idade dos números fica sempre à mostra? (Codex: só se renovam enquanto alguma sessão roda.) */
+/** A idade dos números fica sempre à mostra? (Codex e Antigravity: leituras periódicas.) */
 export function showsUsageAge(a: Pick<AccountInfo, 'usage' | 'usageStatus' | 'provider'>): boolean {
   if (!a.usage) return false;
   const state = cardState(a);
-  return state === 'stale' || (isCodex(a) && state !== 'empty');
+  return state === 'stale' || ((isCodex(a) || isAntigravity(a)) && state !== 'empty');
 }
 
-/** Linha embaixo do nome: e-mail; no Codex (sem e-mail), o plano; nas outras, a pasta. */
+/** Linha embaixo do nome: e-mail; no Codex (sem e-mail), o plano; no Antigravity, o plano ou "Antigravity"; nas outras, a pasta. */
 export function usageSubtitle(a: Pick<AccountInfo, 'email' | 'plan' | 'configDir' | 'provider'>): string {
   if (a.email) return a.email;
   if (isCodex(a)) return a.plan ? tr('plano {0}', [a.plan]) : 'Codex';
+  if (isAntigravity(a)) return a.plan ? tr('plano {0}', [a.plan]) : 'Antigravity';
   return a.configDir;
 }
 
@@ -252,8 +254,18 @@ export function usageSubtitle(a: Pick<AccountInfo, 'email' | 'plan' | 'configDir
 export function usageMessage(a: Pick<AccountInfo, 'usage' | 'usageStatus' | 'provider'>): [string, string] {
   const state = cardState(a);
   if (state === 'noquota') return [tr('sem cota'), tr('sem cota')];
-  if (isCodex(a)) return [tr('sem dados ainda'), tr('sem dados')];
+  if (isCodex(a) || isAntigravity(a)) return [tr('sem dados ainda'), tr('sem dados')];
   return [tr('sem dados de uso'), tr('sem dados')];
+}
+
+/** Explicação do cartão de uma conta do Antigravity (dica); '' nas outras. */
+export function antigravityUsageNote(a: Pick<AccountInfo, 'usage' | 'usageStatus' | 'provider'>, now: number): string {
+  if (!isAntigravity(a)) return '';
+  const u = a.usage;
+  const state = cardState(a);
+  if (state === 'empty') return tr('Não precisa instalar nada: o Habblaud lê as cotas automaticamente com agy usage.');
+  const age = u ? relativeTime(u.fetchedAt, now) : '';
+  return tr('As cotas do Antigravity são lidas automaticamente via agy usage (última leitura {0}).', [age]);
 }
 
 /** Explicação do cartão de uma conta do Codex (dica); '' nas outras. */
@@ -268,7 +280,7 @@ export function codexUsageNote(a: Pick<AccountInfo, 'usage' | 'usageStatus' | 'p
   return tr('O Codex só grava o uso enquanto alguma sessão roda: estes números são da última leitura ({0}).', [age]);
 }
 
-/** Contas com cartão de uso. OpenCode e Grok Build ficam de fora: o cartão é o das janelas de plano do Claude Code e do Codex (o Grok Build mostra tokens e custo no próprio agente). */
+/** Contas com cartão de uso. OpenCode e Grok Build ficam de fora: o cartão é o das janelas de plano (Claude Code, Codex e Antigravity). */
 export function usageCardAccounts<T extends Pick<AccountInfo, 'provider'>>(accounts: readonly T[]): T[] {
   return accounts.filter((a) => a.provider !== 'opencode' && a.provider !== 'grok');
 }
@@ -408,25 +420,26 @@ export class UsageCards {
     const r = this.refs.get(card)!;
     const now = this.ctx.now();
     const codex = isCodex(a);
+    const agy = isAntigravity(a);
     updateAccountChip(r.chip, a);
     setStyleVar(card, '--acc', a.color);
     setText(r.name, a.name);
-    updateProviderTag(r.prov, codex ? 'codex' : 'claude', a.name);
+    updateProviderTag(r.prov, codex ? 'codex' : agy ? 'antigravity' : 'claude', a.name);
     setText(r.email, usageSubtitle(a));
-    setAttr(card, 'aria-label', tr('{0}{1}: uso do plano', [a.name, codex ? ' (Codex)' : '']));
+    setAttr(card, 'aria-label', tr('{0}{1}: uso do plano', [a.name, codex ? ' (Codex)' : agy ? ' (Antigravity)' : '']));
 
     const usage = a.usage;
     const state = cardState(a);
     setVariant(card, 'is-', state);
-    // Só as janelas que o plano tem (Codex com windows); sem windows, 5 h e semana.
+    // Só as janelas que o plano tem (Codex/Antigravity com windows); sem windows, 5 h e semana.
     const meters = usageMeters(a, now);
     const showMeters = hasWindows(a);
     setHidden(r.meters, !showMeters);
     if (showMeters) syncMeters(r.meters, r.meterList, meters);
     r.meters.classList.toggle('is-dim', state !== 'ok');
 
-    // Idade dos números antigos no cabeçalho (no celular, um selo no chip faz esse papel). No Codex a idade fica
-    // sempre à mostra (os números só se renovam enquanto alguma sessão roda), discreta enquanto são recentes.
+    // Idade dos números antigos no cabeçalho (no celular, um selo no chip faz esse papel). No Codex e no Antigravity a
+    // idade fica sempre à mostra, discreta enquanto os números são recentes.
     const stale = state === 'stale';
     const showAge = showsUsageAge(a);
     setHidden(r.state, !showAge);
@@ -439,19 +452,21 @@ export class UsageCards {
         r.state,
         codex
           ? tr('Atualizado {0}: o Codex só grava o uso enquanto alguma sessão roda.', [age])
-          : tr('Números de {0}: podem não refletir o uso atual.', [age]),
+          : agy
+            ? tr('Atualizado {0}: cotas lidas via agy usage a cada 5 min e ao fim de cada turno.', [age])
+            : tr('Números de {0}: podem não refletir o uso atual.', [age]),
       );
     }
 
-    // Sem números: "sem dados de uso" + "Como ativar" (no Codex, "Como funciona": não há o que instalar). Sem cota:
-    // a mensagem, sem botão.
+    // Sem números: "sem dados de uso" + "Como ativar" (no Codex, "Como funciona"; no Antigravity, sem botão de mod). Sem
+    // cota: a mensagem, sem botão.
     const [msgLong, msgShort] = usageMessage(a);
     setText(r.msgLong, msgLong);
     setText(r.msgShort, msgShort);
     setHidden(r.msg, state !== 'empty' && state !== 'noquota');
-    setHidden(r.how, state === 'noquota');
+    setHidden(r.how, state === 'noquota' || agy);
     r.msg.classList.toggle('is-noquota', state === 'noquota');
-    setTitle(r.msg, state === 'noquota' ? codexUsageNote(a, now) : '');
+    setTitle(r.msg, state === 'noquota' ? codexUsageNote(a, now) : agy ? antigravityUsageNote(a, now) : '');
     setText(r.howLong, codex ? tr('Como funciona') : tr('Como ativar'));
     setText(r.howShort, codex ? tr('Saber') : tr('Ativar'));
     r.how.dataset.help = codex ? 'codex' : 'usage';
@@ -461,9 +476,11 @@ export class UsageCards {
 
   private updateTip(r: CardRefs, a: AccountInfo, state: CardState, meters: UsageMeter[], now: number): void {
     const codex = isCodex(a);
-    setText(r.tipTitle, `${a.name}${codex && !/codex/i.test(a.name) ? ' · Codex' : ''}${a.plan ? tr(' · plano {0}', [a.plan]) : ''}`);
+    const agy = isAntigravity(a);
+    setText(r.tipTitle, `${a.name}${codex && !/codex/i.test(a.name) ? ' · Codex' : agy && !/antigravity/i.test(a.name) ? ' · Antigravity' : ''}${a.plan ? tr(' · plano {0}', [a.plan]) : ''}`);
     const rows: [string, string][] = [];
     if (codex) rows.push([tr('Ferramenta'), 'Codex']);
+    if (agy) rows.push([tr('Ferramenta'), 'Antigravity']);
     if (a.email) rows.push(['E-mail', a.email]);
     if (a.organization) rows.push([tr('Organização'), a.organization]);
     if (a.plan) rows.push([tr('Plano'), a.plan]);
@@ -472,22 +489,30 @@ export class UsageCards {
     const u = a.usage;
     if (u && hasWindows(a)) {
       for (const m of meters) rows.push([m.row, m.view?.summary ?? '—']);
-      // Opus e Sonnet são janelas do Claude: no Codex não existem.
-      const opus = codex ? null : usageWindowView(u.sevenDayOpus, u.fetchedAt, now, WEEK_MS);
-      const sonnet = codex ? null : usageWindowView(u.sevenDaySonnet, u.fetchedAt, now, WEEK_MS);
+      // Opus e Sonnet são janelas do Claude: no Codex e no Antigravity não existem.
+      const opus = codex || agy ? null : usageWindowView(u.sevenDayOpus, u.fetchedAt, now, WEEK_MS);
+      const sonnet = codex || agy ? null : usageWindowView(u.sevenDaySonnet, u.fetchedAt, now, WEEK_MS);
       if (opus) rows.push([tr('Opus (semana)'), opus.summary]);
       if (sonnet) rows.push([tr('Sonnet (semana)'), sonnet.summary]);
+      if (u.extraGroups?.length) {
+        for (const g of u.extraGroups) {
+          const g5 = usageWindowView(g.fiveHour, u.fetchedAt, now, FIVE_HOURS_MS);
+          const g7 = usageWindowView(g.sevenDay, u.fetchedAt, now, WEEK_MS);
+          if (g5) rows.push([tr('{0} (5h)', [g.name]), g5.summary]);
+          if (g7) rows.push([tr('{0} (semana)', [g.name]), g7.summary]);
+        }
+      }
     }
     if (u && state === 'noquota') rows.push([tr('Cota'), tr('sem cota nem créditos agora')]);
-    if (u && (state !== 'empty' || codex)) {
+    if (u && (state !== 'empty' || codex || agy)) {
       rows.push([tr('Origem'), sourceLabel(u)]);
       rows.push([tr('Atualizado'), relativeTime(u.fetchedAt, now)]);
     }
     syncRows(r.tipRows, rows);
 
-    // Codex: a explicação dele, sem o passo a passo do Claude Code (não há o que instalar para o uso).
-    if (codex) {
-      const note = codexUsageNote(a, now);
+    // Codex e Antigravity: explicação própria, sem o passo a passo do mod do Claude Code.
+    if (codex || agy) {
+      const note = codex ? codexUsageNote(a, now) : antigravityUsageNote(a, now);
       setText(r.tipNote, note);
       setHidden(r.tipNote, !note);
       setHidden(r.tipSetup, true);

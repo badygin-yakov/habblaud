@@ -6,9 +6,11 @@ import type { AccessInfo, AgentInfo, ModSummary, OfficeSnapshot, SourceInfo, Upd
 import type { AccountsService } from '../accounts/service';
 import { type CodexHookAuth, handleCodexEvent, handleCodexUsage, verifyHookCall } from '../codex/http';
 import { createProofChecker } from '../codex/key';
+import { handleAntigravityEvent } from '../antigravity/http';
 import { handleExternalEvent } from '../external/http';
 import type { DayStatsService } from '../history/daystats';
 import type { Office } from '../model/office';
+import type { AntigravityLive } from '../sources/antigravity/live';
 import type { CodexLive } from '../sources/codex/live';
 import type { ExternalLive } from '../sources/external/source';
 import type { SessionLookup } from '../sources/source';
@@ -75,6 +77,11 @@ export interface ApiDeps {
    * (server/external/http.ts). Ausente (HABBLAUD_EXTERNAL=0) = a rota responde 404. Mesma trava dos eventos do Codex.
    */
   externalLive?: ExternalLive;
+  /**
+   * Eventos dos hooks do Google Antigravity: recebe POST /api/antigravity/events (server/antigravity/http.ts).
+   * Ausente (HABBLAUD_ANTIGRAVITY=0) = a rota responde 404. Mesma trava dos eventos externos.
+   */
+  antigravityLive?: AntigravityLive;
   /**
    * Chave local do hook do Codex (server/codex/key.ts): fora do Docker, ~/.habblaud/codex-hook.key; no Docker, o arquivo
    * que o docker:up monta. Sem ela, nenhuma chamada do hook vinda de fora do loopback é aceita.
@@ -151,6 +158,7 @@ function isLocalOnlyPath(path: string): boolean {
     path === '/api/mod/inbox' ||
     path === '/api/mod/inbox/ack' ||
     path.startsWith('/api/codex/') ||
+    path.startsWith('/api/antigravity/') ||
     path.startsWith('/api/external/') ||
     path.startsWith('/api/host/')
   );
@@ -412,6 +420,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
           pty: !!deps.pty && !remote,
           messages: !!deps.messages && (!remote || trusted(req, 'messages')),
           codexEvents: !!deps.codexLive,
+          antigravityEvents: !!deps.antigravityLive,
           externalEvents: !!deps.externalLive,
           updates: updatesSummary(deps.updates?.status()),
           sources: deps.sources(),
@@ -536,6 +545,14 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       else if (!trusted(req) || (!deps.inDocker && !isLoopbackAddress(req.socket.remoteAddress))) {
         sendJson(res, 403, { error: denied(req, tr('eventos de agentes externos só são aceitos pelo próprio computador (http://localhost ou http://127.0.0.1)')) });
       } else handleExternalEvent(req, res, deps.externalLive).catch((err) => fail(res, err));
+      return true;
+    }
+    if (path === '/api/antigravity/events') {
+      // Eventos dos hooks do Antigravity: só valem vindos do próprio computador.
+      if (method !== 'POST') methodNotAllowed(res, 'POST');
+      else if (!trusted(req) || (!deps.inDocker && !isLoopbackAddress(req.socket.remoteAddress))) {
+        sendJson(res, 403, { error: denied(req, tr('eventos do Antigravity só são aceitos pelo próprio computador (http://localhost ou http://127.0.0.1)')) });
+      } else handleAntigravityEvent(req, res, deps.antigravityLive).catch((err) => fail(res, err));
       return true;
     }
     if (path === '/api/spawn' || path.startsWith('/api/spawn/')) {

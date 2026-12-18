@@ -5,7 +5,7 @@
 <h1 align="center">Habblaud</h1>
 
 <p align="center">
-  <b>The virtual office for your Claude Code, Codex and Grok Build agents.</b><br />
+  <b>The virtual office for your Claude Code, Codex, Grok Build and Antigravity agents.</b><br />
   Each project becomes a room, and each agent becomes a pixel-art character that shows, in real time, what it's doing.
 </p>
 
@@ -245,6 +245,17 @@ In Docker the `~/.grok` folder is not mounted, so use Node mode.
 ### 6. OpenCode in the office (optional)
 
 If you run [OpenCode](https://opencode.ai) as a server (`opencode serve`), its sessions join the office as main agents (in the room of their project folder), and their subagents as subagents of the main one. To turn it on, set `HABBLAUD_OPENCODE_URL` (e.g. `http://127.0.0.1:4096`) and, if the server has a password, `HABBLAUD_OPENCODE_PASSWORD_FILE` (or `HABBLAUD_OPENCODE_PASSWORD`); see [Configuration](#configuration). For now Habblaud only reads from the server. When it goes away, the agents leave the office and come back when it returns. It isn't wired into Docker yet: use Node mode.
+
+### 7. Antigravity in the office (optional)
+
+If you use Google **Antigravity** (`agy` CLI / IDE), its sessions join the same office: each workspace becomes a room — shared with Claude Code, Codex or Grok Build when open in the same folder — and each agent carries the **AGY** badge. Install the hooks once so Antigravity notifies Habblaud live:
+
+```bash
+npm run antigravity:install    # adds the "habblaud" entry to ~/.gemini/config/hooks.json (backs up first)
+npm run antigravity:status     # checks hook installation and whether Habblaud is receiving events
+```
+
+Habblaud reads only `brain/<conversationId>/.system_generated/logs/transcript.jsonl` (tokens, tools, steps, subagents, terminal & history) and never reads OAuth tokens, `settings.json`, `history.jsonl` or SQLite databases. In Node mode, it also reads plan quotas via `agy usage --json` and lets you send messages from the office when the shared CLI server (`agy server start`) is running (`agy --server --conversation=<id> --prompt-interactive=...`). To undo hooks: `npm run antigravity:uninstall`. `HABBLAUD_ANTIGRAVITY=0` turns it off. Antigravity agents never go up to Habblaud World. In Docker `~/.gemini` is not mounted, so use Node mode.
 
 The `codex` in the terminal, which runs its sessions on a background server (the app-server daemon), can also be
 approved from the office **without the hooks**, through the parallel channel, with Habblaud in Node mode (see
@@ -955,6 +966,11 @@ Everything works without configuring anything. If you need to adjust something, 
 | `HABBLAUD_CODEX_DIRS` | automatic detection | Codex folders, comma-separated (instead of `~/.codex*` and `CODEX_HOME`). |
 | `HABBLAUD_GROK` | on | `0` turns off Grok Build in the office. |
 | `HABBLAUD_GROK_DIRS` | automatic detection | Grok Build folders, comma-separated (instead of `~/.grok*` and `GROK_HOME`). |
+| `HABBLAUD_ANTIGRAVITY` | on | `0` turns off Google Antigravity in the office. |
+| `HABBLAUD_ANTIGRAVITY_DIRS` | automatic detection | Antigravity folders, comma-separated (instead of `~/.gemini/antigravity*` and `ANTIGRAVITY_HOME`). |
+| `HABBLAUD_ANTIGRAVITY_TTL` | `30` | Minutes without hook events or transcript writes before an Antigravity session leaves (1 to 1440). |
+| `HABBLAUD_ANTIGRAVITY_USAGE` | on (Node mode) | `0` turns off periodic quota polling via `agy usage --json`. |
+| `HABBLAUD_ANTIGRAVITY_BIN` | `agy` from PATH | Explicit path to the `agy` binary used for quota polling. |
 | `HABBLAUD_CODEX_BIN` | `codex` from PATH (on Windows, `codex.exe`) | The Codex binary that delivers the messages (`codex queue`), in Node mode or in `npm run codex:bridge`, and that the parallel channel uses to join the daemon. |
 | `HABBLAUD_OPENCODE_URL` | off | Address of the `opencode serve` server (e.g. `http://127.0.0.1:4096`), in Node mode. Origin only: no user, path or query. Without it, OpenCode stays off. |
 | `HABBLAUD_OPENCODE_PASSWORD_FILE` | — | File with the server password (basic auth, user `opencode`). Read when Habblaud starts; it wins over `HABBLAUD_OPENCODE_PASSWORD`. |

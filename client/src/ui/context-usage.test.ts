@@ -26,7 +26,7 @@ describe('contexto do agente', () => {
     expect(contextView({ kind: 'main', context }, false)).toBeNull();
     expect(contextView({ kind: 'main' })).toBeNull();
     expect(contextView({ kind: 'sub', context })).toBeNull();
-    for (const provider of ['codex', 'grok', 'external', 'opencode'] as const) expect(contextView({ kind: 'main', provider, context })).toBeNull();
+    for (const provider of ['codex', 'grok', 'antigravity', 'external', 'opencode'] as const) expect(contextView({ kind: 'main', provider, context })).toBeNull();
     expect(contextView({ kind: 'main', context: { tokens: Number.NaN } })).toBeNull();
   });
 
