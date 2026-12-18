@@ -51,9 +51,8 @@ import { OpenCodeSource } from './sources/opencode/source';
 import { ExternalSource } from './sources/external/source';
 import { createBuildReader, readBuildInfo } from './build';
 import { UpdateChecker } from './updates/checker';
-import { getLocale, tr } from '../shared/i18n';
+import { tr, worldLocale } from '../shared/i18n';
 import type { PermissionRequestInfo, PlainExplanation } from '../shared/types';
-import type { WorldLocale } from '../shared/world/protocol';
 import { createCliRunner, createOpener, SpawnService } from './spawn/spawn';
 import { runnableClaudeBin } from './claude-bin';
 import { createClaudeRefiner } from './permissions/explain-claude';
@@ -213,7 +212,7 @@ const worldUplink =
           const b = readBuildInfo(config.rootDir);
           return { commit: b.commit, dirty: b.dirty };
         },
-        locale: () => getLocale() as WorldLocale,
+        locale: worldLocale,
         store: worldStore,
         canAct: () => config.terminal,
         agents: () => office.list(),

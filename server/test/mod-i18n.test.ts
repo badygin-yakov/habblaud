@@ -4,6 +4,7 @@ import { setLanguage, tr } from '../../mod/habblaud/hooks/i18n';
 import { EN } from '../../shared/locales/en';
 import { ES } from '../../shared/locales/es';
 import { FR } from '../../shared/locales/fr';
+import { RU } from '../../shared/locales/ru';
 
 afterEach(() => setLanguage(undefined));
 
@@ -21,7 +22,7 @@ describe('traduções isoladas do mod', () => {
     const source = readFileSync(new URL('../../mod/habblaud/hooks/register.ts', import.meta.url), 'utf8');
     const keys = [...source.matchAll(/\btr\('([^']+)'/g)].map((m) => m[1]);
     expect(keys.length).toBeGreaterThan(10);
-    for (const [locale, dict] of Object.entries({ en: EN, es: ES, fr: FR })) {
+    for (const [locale, dict] of Object.entries({ en: EN, es: ES, fr: FR, ru: RU })) {
       setLanguage(locale);
       for (const key of keys) {
         expect(dict[key], `${locale}: ${key}`).toBeDefined();

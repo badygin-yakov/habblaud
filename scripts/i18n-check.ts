@@ -1,15 +1,16 @@
 // Confere as traduções: lista os textos passados a tr() sem tradução e as traduções que sobraram
-// (o texto em PT mudou ou saiu do código). Uso: npm run i18n:check [-- en|es|fr]
+// (o texto em PT mudou ou saiu do código). Uso: npm run i18n:check [-- en|es|fr|ru]
 // Não falha o build: um texto sem tradução simplesmente aparece em PT.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { EN } from '../shared/locales/en';
 import { ES } from '../shared/locales/es';
 import { FR } from '../shared/locales/fr';
+import { RU } from '../shared/locales/ru';
 
 const ROOT = join(import.meta.dirname, '..');
 const DIRS = ['client/src', 'shared', 'server', 'scripts', 'mod'];
-const DICTS: Record<string, Readonly<Record<string, string>>> = { en: EN, es: ES, fr: FR };
+const DICTS: Record<string, Readonly<Record<string, string>>> = { en: EN, es: ES, fr: FR, ru: RU };
 
 /** Primeiro argumento literal de cada tr('...') do código (sem os testes). */
 export function collectKeys(root = ROOT): Map<string, string[]> {

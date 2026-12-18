@@ -10,6 +10,12 @@ do meio (0.**3**.0).
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Interface em russo.** O Habblaud ganha o russo (**Configurações › Idioma › Русский**), escolhido também sozinho
+  pelo idioma do navegador ou, no servidor, por `HABBLAUD_LANG=ru` ou um sistema em russo (`LANG=ru_RU.UTF-8`).
+  Datas e números seguem o formato russo. O Habblaud World continua nos idiomas que já tinha.
+
 ## [1.0.11] - 2026-12-16
 
 ### Adicionado

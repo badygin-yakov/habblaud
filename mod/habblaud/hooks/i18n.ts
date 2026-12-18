@@ -51,6 +51,23 @@ const dictionaries: Record<string, Readonly<Record<string, string>>> = {
     "O Habblaud não respondeu em {0}. Para subir: npm run docker:up na pasta do Habblaud.": "Habblaud ne répond pas sur {0}. Pour le démarrer : npm run docker:up dans le dossier Habblaud.",
     "O Habblaud em {0} está numa versão sem a rota do mod. Para atualizar: git pull e npm run docker:up na pasta do Habblaud.": "Habblaud sur {0} utilise une version sans la route du mod. Pour le mettre à jour : git pull et npm run docker:up dans le dossier Habblaud.",
     "Resumo do Habblaud: quantos agentes, quem trabalha e quem precisa de você": "Résumé de Habblaud : nombre d’agents, qui travaille et qui a besoin de vous"
+  },
+  "ru": {
+    "responder no terminal": "ответить в терминале",
+    "🏢 {0} precisa de você em {1}": "🏢 {0} ждёт вас в {1}",
+    "🏢 {0} precisam de você: {1}{2}": "🏢 Вас ждут ({0}): {1}{2}",
+    " e mais {0}": " и ещё {0}",
+    "1 agente": "1 агент",
+    "{0} agentes": "агентов: {0}",
+    "ninguém precisa de você": "никто вас не ждёт",
+    "1 precisa de você": "ждёт вас: 1",
+    "{0} precisam de você": "ждут вас: {0}",
+    "Habblaud {0} em {1}": "Habblaud {0} на {1}",
+    "{0} · {1} trabalhando · {2}": "{0} · работают: {1} · {2}",
+    " · dá para responder pelo escritório": " · можно ответить из офиса",
+    "O Habblaud não respondeu em {0}. Para subir: npm run docker:up na pasta do Habblaud.": "Habblaud не ответил на {0}. Чтобы запустить: npm run docker:up в папке Habblaud.",
+    "O Habblaud em {0} está numa versão sem a rota do mod. Para atualizar: git pull e npm run docker:up na pasta do Habblaud.": "Habblaud на {0} работает в версии без маршрута мода. Чтобы обновить: git pull и npm run docker:up в папке Habblaud.",
+    "Resumo do Habblaud: quantos agentes, quem trabalha e quem precisa de você": "Сводка Habblaud: сколько агентов, кто работает и кто ждёт вас"
   }
 }
 

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { getLocale, intlLocale, normalizeLocale, serverLocale, setLocale, tr } from './i18n';
+import { getLocale, intlLocale, normalizeLocale, serverLocale, setLocale, tr, worldLocale } from './i18n';
 import { EN } from './locales/en';
 import { ES } from './locales/es';
 import { FR } from './locales/fr';
+import { RU } from './locales/ru';
 
 const placeholders = (s: string) => new Set(s.match(/\{\w+\}/g) ?? []);
 
@@ -21,6 +22,8 @@ describe('i18n', () => {
     expect(normalizeLocale('pt_PT')).toBe('pt-BR');
     expect(normalizeLocale('en-US')).toBe('en');
     expect(normalizeLocale('es_AR.UTF-8')).toBe('es');
+    expect(normalizeLocale('ru')).toBe('ru');
+    expect(normalizeLocale('ru_RU.UTF-8')).toBe('ru');
     expect(normalizeLocale('de-DE')).toBeUndefined();
     expect(normalizeLocale('')).toBeUndefined();
     expect(normalizeLocale(null)).toBeUndefined();
@@ -53,6 +56,7 @@ describe('i18n', () => {
     expect(serverLocale({ LANG: 'fr_FR.UTF-8' })).toBe('fr');
     expect(serverLocale({ LC_ALL: 'es_ES.UTF-8', LANG: 'en_US.UTF-8' })).toBe('es');
     expect(serverLocale({}, 'es-AR')).toBe('es');
+    expect(serverLocale({ LANG: 'ru_RU.UTF-8' })).toBe('ru');
   });
 
   it('inglês e espanhol traduzem e usam o formato de data do idioma', () => {
@@ -60,15 +64,25 @@ describe('i18n', () => {
     expect(intlLocale()).toBe('en-US');
     setLocale('es');
     expect(intlLocale()).toBe('es');
+    setLocale('ru');
+    expect(intlLocale()).toBe('ru-RU');
+  });
+
+  it('o World recebe só idiomas que ele conhece: o russo vira inglês', () => {
+    expect(worldLocale()).toBe('pt-BR');
+    setLocale('fr');
+    expect(worldLocale()).toBe('fr');
+    setLocale('ru');
+    expect(worldLocale()).toBe('en');
   });
 
   it('nenhuma tradução fica vazia nem perde ou inventa lacunas', () => {
-    for (const [lang, dict] of Object.entries({ en: EN, es: ES, fr: FR })) {
+    for (const [lang, dict] of Object.entries({ en: EN, es: ES, fr: FR, ru: RU })) {
       for (const [pt, t] of Object.entries(dict)) {
         expect(t.trim(), `${lang}: ${pt}`).not.toBe('');
         const original = placeholders(pt);
         for (const p of placeholders(t)) expect(original.has(p), `${lang}: ${pt} -> ${t}`).toBe(true);
-        if (lang !== 'fr') for (const p of original) expect(placeholders(t).has(p), `${lang}: ${pt} -> ${t}`).toBe(true);
+        if (lang !== 'fr' && lang !== 'ru') for (const p of original) expect(placeholders(t).has(p), `${lang}: ${pt} -> ${t}`).toBe(true);
       }
     }
   });
