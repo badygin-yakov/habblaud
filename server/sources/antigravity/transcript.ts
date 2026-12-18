@@ -95,6 +95,8 @@ export interface AntigravityTranscriptState {
   pendingSpawns: Array<{ role?: string; title?: string }>;
   /** Próximo passo esperado de uma chamada `ask_question` (para limpar `asking` no resultado). */
   pendingAskResults: number;
+  /** Último PLANNER_RESPONSE com tool_calls e quantos resultados GENERIC já chegaram depois dele. */
+  lastPlanned?: { stepKey: string; at: number; tools: string[]; generics: number };
   seq: number;
 }
 
@@ -197,6 +199,7 @@ export function parseAntigravityLine(state: AntigravityTranscriptState, rawLine:
   if (type === 'USER_INPUT') {
     if (source === 'USER_EXPLICIT') state.looksSubagent = false;
     state.turnOpen = true;
+    state.lastPlanned = undefined;
     if (state.asking) {
       state.asking = false;
       state.pendingAskResults = 0;
@@ -224,6 +227,7 @@ export function parseAntigravityLine(state: AntigravityTranscriptState, rawLine:
       state.turnOpen = false;
       state.asking = false;
       state.pendingAskResults = 0;
+      state.lastPlanned = undefined;
       out.signals.push({ type: 'turnEnd', interrupted: true });
       if (emitAct) out.activities.push({ activity: { id: `${ctx.idPrefix}#${stepKey}:int`, at, ...SPECIAL.interrupted() }, current: true });
       return out;
@@ -231,6 +235,7 @@ export function parseAntigravityLine(state: AntigravityTranscriptState, rawLine:
 
     if (calls.length > 0) {
       state.turnOpen = true;
+      state.lastPlanned = { stepKey, at, tools: calls.map((c) => str(c.name) ?? 'tool'), generics: 0 };
       out.signals.push({ type: 'turnStart' });
       calls.forEach((call, i) => {
         const name = str(call.name) ?? 'tool';
@@ -265,6 +270,7 @@ export function parseAntigravityLine(state: AntigravityTranscriptState, rawLine:
     // Sem tool_calls e DONE: resposta final do turno.
     if (status === 'DONE') {
       state.turnOpen = false;
+      state.lastPlanned = undefined;
       if (state.asking) {
         state.asking = false;
         state.pendingAskResults = 0;
@@ -278,6 +284,7 @@ export function parseAntigravityLine(state: AntigravityTranscriptState, rawLine:
 
   if (type === 'GENERIC') {
     const content = typeof j.content === 'string' ? j.content : '';
+    if (state.lastPlanned) state.lastPlanned.generics++;
     if (state.pendingAskResults > 0) {
       state.pendingAskResults--;
       if (state.pendingAskResults === 0 && state.asking) {
