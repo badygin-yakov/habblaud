@@ -1413,6 +1413,10 @@ export const ES: Readonly<Record<string, string>> = {
   "aprovar uma permissão": "aprobar un permiso",
   "confiar nesta pasta": "confiar en esta carpeta",
 
+  // server/sources/platform-waits.ts
+  "plataforma de IA: {0}": "plataforma de IA: {0}",
+  "aprovar {0}": "aprobar {0}",
+
   // shared/answers.ts
   "opção {0}": "opción {0}",
 

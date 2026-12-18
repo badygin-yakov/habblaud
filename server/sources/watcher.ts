@@ -32,6 +32,7 @@ import {
   type SubagentFile,
   type SubagentMeta,
 } from './subagents';
+import { platformWaitingFor } from './platform-waits';
 import { FileTail } from './tail';
 import {
   createTranscriptState,
@@ -372,7 +373,16 @@ export class ClaudeWatcher implements AgentSource {
       if (status === 'idle' && t.shells.hasBackgroundShell(now, SHELL_FALLBACK_MAX_AGE_MS)) status = 'shell';
     }
     if (status === 'shell' && t.shells.hasBackgroundShell(now, SHELL_MAX_AGE_MS) && !t.shells.awaitsBackgroundShell(now)) status = 'idle';
-    office.setStatus(key, status, st.waitingFor);
+    let waitingFor = st.waitingFor;
+    if (status === 'idle' || status === 'shell') {
+      // O turno acabou, mas a plataforma de IA espera uma pessoa (processo da tarefa, aprovação do rift): mão levantada.
+      const platform = platformWaitingFor(t.state.platform, now);
+      if (platform) {
+        status = 'waiting';
+        waitingFor = platform;
+      }
+    }
+    office.setStatus(key, status, waitingFor);
     office.fillWorkingActivity(key);
     office.fillShellActivity(key);
   }
