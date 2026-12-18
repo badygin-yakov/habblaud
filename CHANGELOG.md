@@ -15,6 +15,13 @@ do meio (0.**3**.0).
 - **Interface em russo.** O Habblaud ganha o russo (**Configurações › Idioma › Русский**), escolhido também sozinho
   pelo idioma do navegador ou, no servidor, por `HABBLAUD_LANG=ru` ou um sistema em russo (`LANG=ru_RU.UTF-8`).
   Datas e números seguem o formato russo. O Habblaud World continua nos idiomas que já tinha.
+- **Mão levantada quando a plataforma de IA espera você.** Um agente do Claude Code que toca o processo de uma tarefa
+  numa plataforma de IA via MCP (`process_next`, `process_proceed`, `process_run_start`) e recebe `waiting_for_people`
+  encerra o turno e ficava ocioso, tomando café. Agora ele levanta a mão (✋) com o título do passo (ex.:
+  "plataforma de IA: Проверить схему") enquanto a espera vale. Chamadas MCP paradas esperando aprovação humana
+  (`"status":"pending"` com `approval_id`) também contam. A mão abaixa com `process_approve` do passo, com uma
+  resposta do processo sem ele, com um prompt novo seu ou depois de 24 h. Tudo vem do transcript: o Habblaud não
+  consulta a plataforma, e uma aprovação feita na página da tarefa só aparece no próximo passo que o agente pedir.
 
 ## [1.0.11] - 2026-12-16
 

@@ -55,6 +55,8 @@ export const SCAN_BRAIN_MS = 5_000;
 export const DEFAULT_TTL_MIN = 30;
 /** Janela de deduplicação bidirecional entre evento do hook e a mesma chamada lida no transcript.jsonl. */
 const DEDUP_MS = 30_000;
+/** Espera sem `PreToolUse` em chamadas já emitidas no `PLANNER_RESPONSE` antes de marcar `waiting` (diálogo de aprovação no `agy`). */
+export const APPROVAL_DELAY_MS = 3_000;
 /** Janela inicial lida do fim de um transcript grande. */
 const DEFAULT_TAIL_BYTES = 1024 * 1024;
 const BACKLOG_MAX = 250;
@@ -63,6 +65,17 @@ const SPAWN_LINKS_MAX = 256;
 const MAIN_ROLE = tr('Agente principal (Antigravity)');
 const SUB_ROLE = tr('Subagente (Antigravity)');
 const QUESTION_WAIT = tr('responder uma pergunta');
+const COMMAND_WAIT = tr('aprovar um comando');
+const EDIT_WAIT = tr('aprovar uma edição');
+const PERMISSION_WAIT = tr('aprovar uma permissão');
+const FILE_WRITE_TOOLS = new Set(['write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content']);
+
+/** Motivo de espera exibido no escritório quando uma ferramenta do `agy` aguarda aprovação no terminal. */
+export function approvalReasonForTool(toolName: string): string {
+  if (toolName === 'run_command') return COMMAND_WAIT;
+  if (FILE_WRITE_TOOLS.has(toolName)) return EDIT_WAIT;
+  return PERMISSION_WAIT;
+}
 
 export interface AntigravitySourceOptions {
   accounts: AccountsService;
@@ -79,6 +92,8 @@ export interface AntigravitySourceOptions {
   /** Sobrescreve a leitura de cotas (`agy usage --json`) para testes; `null` desliga. */
   usageFetcher?: (() => Promise<AccountUsage | undefined>) | null;
   usageRefreshMs?: number;
+  /** Atraso antes de marcar `waiting` em chamadas sujeitas a aprovação (padrão APPROVAL_DELAY_MS). */
+  approvalDelayMs?: number;
 }
 
 interface AccountState {
@@ -104,6 +119,7 @@ interface SessionTracker {
   role?: string;
   spawnTitle?: string;
   cwd?: string;
+  workspacePaths?: string[];
   transcriptPath?: string;
   tail?: FileTail;
   state: AntigravityTranscriptState;
@@ -122,6 +138,16 @@ interface SessionTracker {
   recentTranscriptTools: Map<string, number>;
   recentTranscriptPrompt?: { text: string; at: number };
   lastHookUserInput?: string;
+  /** Rastreio por invocação: no `agy`, `PreToolUse` só dispara depois da aprovação do usuário, enquanto `PLANNER_RESPONSE` já aparece no transcript antes. */
+  lastPreInvocationAt?: number;
+  ignoredStepKey?: string;
+  invocationStepKey?: string;
+  invocationPlanned: string[];
+  invocationPreCount: number;
+  invocationInFlightIds: Set<string>;
+  invocationAnonInFlight: number;
+  invocationWaitSince?: number;
+  approvalWaiting: boolean;
 }
 
 function transcriptFileOf(dir: string, sessionId: string): string {
@@ -152,6 +178,7 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
   private readonly tailBytes: number;
   private readonly prober: LockProber;
   private readonly usageRefreshMs: number;
+  private readonly approvalDelayMs: number;
   private readonly usageFetcher?: () => Promise<AccountUsage | undefined>;
   private dirs: string[] = [];
   private detected: DetectedAccount[] = [];
@@ -175,6 +202,7 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
     this.ttlMs = Math.max(1, opts.ttlMin ?? DEFAULT_TTL_MIN) * 60_000;
     this.tailBytes = opts.tailBytes ?? DEFAULT_TAIL_BYTES;
     this.usageRefreshMs = opts.usageRefreshMs ?? USAGE_REFRESH_MS;
+    this.approvalDelayMs = Math.max(0, opts.approvalDelayMs ?? APPROVAL_DELAY_MS);
     const inDocker = detectDocker(this.env);
     this.prober = opts.lockProber ?? createLockProber({ platform: process.platform, inDocker });
     if (opts.usageFetcher !== undefined) {
@@ -285,6 +313,8 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
     for (const t of all) {
       this.pumpTranscript(t, !boot);
       this.applySpawnLinkIfKnown(t);
+      if (boot) t.ignoredStepKey = t.state.lastPlanned?.stepKey;
+      else this.syncPlannedFromState(t, now);
     }
 
     // Reavalia subagentes criados durante o pump acima.
@@ -298,7 +328,27 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
         continue;
       }
       if (!t.inOffice) this.tryEnter(t, now);
-      if (t.inOffice) this.applySummary(t);
+      if (t.inOffice) {
+        if (
+          !boot &&
+          t.lastHookAt !== undefined &&
+          t.status === 'working' &&
+          !t.approvalWaiting &&
+          t.invocationPlanned.length > 0 &&
+          t.invocationInFlightIds.size + t.invocationAnonInFlight === 0 &&
+          t.invocationWaitSince !== undefined &&
+          now - t.invocationWaitSince >= this.approvalDelayMs
+        ) {
+          const lp = t.state.lastPlanned;
+          const startedOrDone = Math.max(t.invocationPreCount, lp && lp.stepKey === t.invocationStepKey ? lp.generics : 0);
+          if (startedOrDone < t.invocationPlanned.length) {
+            const nextTool = t.invocationPlanned[startedOrDone];
+            t.approvalWaiting = true;
+            this.decide(t, 'waiting', now, approvalReasonForTool(nextTool), true);
+          }
+        }
+        this.applySummary(t);
+      }
     }
   }
 
@@ -382,6 +432,7 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
     t.lastHookAt = now;
     t.lastActivityAt = now;
 
+    if (ev.workspacePaths?.length) t.workspacePaths = [...ev.workspacePaths];
     const cwd = ev.cwd ?? ev.workspacePaths?.[0];
     if (cwd) {
       const prevCwd = t.cwd;
@@ -402,6 +453,8 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
         if (t.statusAt === 0) this.decide(t, t.kind === 'sub' ? 'working' : 'idle', now, undefined, true);
         break;
       case 'PreInvocation': {
+        t.lastPreInvocationAt = now;
+        this.resetInvocation(t);
         this.decide(t, 'working', now, undefined, true);
         if (ev.lastUserInput?.trim()) {
           const text = ev.lastUserInput.trim();
@@ -426,6 +479,11 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
       case 'PreToolUse': {
         const toolName = ev.toolCall?.name ?? 'tool';
         const toolArgs = ev.toolCall?.args ?? {};
+        t.invocationPreCount++;
+        if (ev.toolCall?.id) t.invocationInFlightIds.add(ev.toolCall.id);
+        else t.invocationAnonInFlight++;
+        t.invocationWaitSince = undefined;
+        t.approvalWaiting = false;
         if (toolName === 'update_steps') {
           const steps = parseAntigravitySteps(toolArgs.steps);
           if (steps) t.state.tasks = steps;
@@ -451,6 +509,14 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
       }
       case 'PostToolUse': {
         const toolName = ev.toolCall?.name;
+        const callId = ev.toolCall?.id;
+        if (callId && t.invocationInFlightIds.delete(callId)) {
+          // matched
+        } else if (t.invocationAnonInFlight > 0) {
+          t.invocationAnonInFlight--;
+        } else if (!callId && t.invocationInFlightIds.size > 0) {
+          t.invocationInFlightIds.delete(t.invocationInFlightIds.values().next().value as string);
+        }
         if (toolName === 'ask_question' && t.status === 'waiting') {
           this.decide(t, 'working', now, undefined, true);
         }
@@ -463,9 +529,11 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
         }
         // Após invoke_subagent terminar, o transcript já tem o conversationId do filho.
         if (toolName === 'invoke_subagent') this.pumpTranscript(t, true);
+        this.syncPlannedFromState(t, now);
         break;
       }
       case 'Stop':
+        this.resetInvocation(t);
         this.decide(t, 'idle', now, undefined, true);
         if (now - this.lastUsageFetchAt >= USAGE_STOP_MIN_MS) void this.refreshUsage(true);
         break;
@@ -493,6 +561,51 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
       return false;
     } finally {
       this.usageInFlight = false;
+    }
+  }
+
+  private resetInvocation(t: SessionTracker): void {
+    t.ignoredStepKey = t.state.lastPlanned?.stepKey;
+    t.invocationStepKey = undefined;
+    t.invocationPlanned = [];
+    t.invocationPreCount = 0;
+    t.invocationInFlightIds.clear();
+    t.invocationAnonInFlight = 0;
+    t.invocationWaitSince = undefined;
+    t.approvalWaiting = false;
+  }
+
+  /** Sincroniza as chamadas emitidas no último `PLANNER_RESPONSE` com os hooks `PreToolUse`/`PostToolUse` já vistos nesta invocação. */
+  private syncPlannedFromState(t: SessionTracker, now: number): void {
+    if (t.lastHookAt === undefined) return;
+    const lp = t.state.lastPlanned;
+    if (!lp) {
+      t.invocationStepKey = undefined;
+      t.invocationPlanned = [];
+      t.invocationWaitSince = undefined;
+      if (t.approvalWaiting && t.status === 'waiting') {
+        t.approvalWaiting = false;
+        this.decide(t, 'working', now, undefined, true);
+      }
+      return;
+    }
+    if (lp.stepKey === t.ignoredStepKey) return;
+    if (t.lastPreInvocationAt !== undefined && lp.at + 1_500 < t.lastPreInvocationAt) return;
+    if (lp.stepKey !== t.invocationStepKey) {
+      t.invocationStepKey = lp.stepKey;
+      t.invocationPlanned = lp.tools;
+      t.invocationWaitSince = undefined;
+    }
+    const startedOrDone = Math.max(t.invocationPreCount, lp.generics);
+    const inFlight = t.invocationInFlightIds.size + t.invocationAnonInFlight;
+    if (startedOrDone >= t.invocationPlanned.length) {
+      t.invocationWaitSince = undefined;
+      if (t.approvalWaiting && t.status === 'waiting') {
+        t.approvalWaiting = false;
+        this.decide(t, 'working', now, undefined, true);
+      }
+    } else if (inFlight === 0 && t.invocationWaitSince === undefined) {
+      t.invocationWaitSince = now;
     }
   }
 
@@ -550,6 +663,11 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
       backlog: [],
       recentHookTools: new Map(),
       recentTranscriptTools: new Map(),
+      invocationPlanned: [],
+      invocationPreCount: 0,
+      invocationInFlightIds: new Set(),
+      invocationAnonInFlight: 0,
+      approvalWaiting: false,
     };
     this.sessions.set(key, t);
     return t;
@@ -658,6 +776,7 @@ export class AntigravitySource implements AgentSource, AntigravityLive {
           this.decide(t, 'working', r.at, undefined, live);
           break;
         case 'turnEnd':
+          this.resetInvocation(t);
           this.decide(t, 'idle', r.at, undefined, live);
           break;
         case 'asking':

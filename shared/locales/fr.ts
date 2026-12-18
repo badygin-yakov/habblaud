@@ -1953,6 +1953,10 @@ export const FR: Readonly<Record<string, string>> = {
   "aprovar uma permissão": "valider une permission",
   "confiar nesta pasta": "faire confiance à ce dossier",
 
+  // server/sources/platform-waits.ts
+  "plataforma de IA: {0}": "plateforme d'IA : {0}",
+  "aprovar {0}": "valider {0}",
+
   // shared/answers.ts
   "opção {0}": "option {0}",
 

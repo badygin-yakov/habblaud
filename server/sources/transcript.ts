@@ -7,6 +7,7 @@ import type { Activity, AgentStats, PendingReply, TaskItem, TaskStatus } from '.
 import { APP_PLAN_TOOL, APP_WRAP_UP_TOOL, describePrompt, describeShellJob, describeTool, maskSecrets, maskedCut, SPECIAL, truncate, wrapUpReply, type ActivityDescription } from '../../shared/activity';
 import type { GitHubEvent } from '../../shared/github';
 import { detectGitHubNotification, detectGitHubResult, githubCallOf, type GitHubCall } from './github';
+import { createPlatformWaits, mergePlatformPrefix, platformPrompt, platformToolResult, platformToolUse, type PlatformWaits } from './platform-waits';
 import type { ShellStart } from './shells';
 import { LineBuffer, warnOversizedLine } from './tail';
 
@@ -215,6 +216,8 @@ export interface TranscriptState {
   inheritedSpawn?: string;
   /** Membro de equipe aprovou o próprio shutdown (SendMessage com shutdown_response, approve true): encerrou. */
   shutdown?: boolean;
+  /** Esperas de pessoas na plataforma de IA (processo camp, aprovação do rift); ver platform-waits.ts. */
+  platform: PlatformWaits;
 }
 
 /** Mensagem do protocolo de equipe que aprova o shutdown (objeto ou JSON em texto): o membro encerra. */
@@ -249,6 +252,7 @@ export function createTranscriptState(opts: { trackPrefix?: boolean } = {}): Tra
     usageByMsg: new Map(),
     firstMsgIds: opts.trackPrefix ? new Set() : null,
     seq: 0,
+    platform: createPlatformWaits(),
   };
 }
 
@@ -568,6 +572,7 @@ class LineParser {
     s.ended = false;
     remember(s.toolNames, id, name);
     remember(s.pendingTools, id, name, 128);
+    platformToolUse(s.platform, name, id, input);
     this.changed();
     this.push(describeTool(name, input), { suffix, tool: name, toolUseId: id, msgId });
     const gh = githubCallOf(name, input);
@@ -708,6 +713,7 @@ class LineParser {
       prompt = `${cmd} ${args}`.trim();
     }
     this.s.ended = false;
+    platformPrompt(this.s.platform);
     // Prompt novo: a pergunta de fim de turno anterior já foi respondida (aqui ou no Claude Code).
     if (this.s.reply) {
       delete this.s.reply;
@@ -741,6 +747,7 @@ class LineParser {
     const name = s.toolNames.get(id);
     s.pendingTools.delete(id);
     const isError = b.is_error === true;
+    platformToolResult(s.platform, id, name, b.content, isError, this.at);
     const tur = (this.j.toolUseResult && typeof this.j.toolUseResult === 'object' ? this.j.toolUseResult : {}) as Record<string, unknown>;
 
     if (isError && !interrupted) {
@@ -995,5 +1002,6 @@ export function mergePrefix(state: TranscriptState, prefix: TranscriptState): vo
     if (prefix.stats.linesAdded !== undefined) state.stats.linesAdded = prefix.stats.linesAdded;
     if (prefix.stats.linesRemoved !== undefined) state.stats.linesRemoved = prefix.stats.linesRemoved;
   }
+  mergePlatformPrefix(state.platform, prefix.platform);
   state.firstMsgIds = null;
 }

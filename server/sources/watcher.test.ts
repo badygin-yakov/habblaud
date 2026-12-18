@@ -1223,3 +1223,83 @@ describe('ClaudeWatcher — compactações', () => {
     }
   });
 });
+
+describe('ClaudeWatcher — espera na plataforma de IA', () => {
+  let c: Ctx;
+  beforeEach(() => {
+    c = setup();
+  });
+  afterEach(() => {
+    c.watcher.stop();
+    c.tmp.cleanup();
+  });
+
+  const CAMP = 'mcp__plugin_teste_ai-platform-camp__';
+  /** Resultado de ferramenta MCP em blocos de texto (formato real, conteúdo fictício). */
+  function mcpResult(id: string, text: string, at: number): string {
+    const rec = JSON.parse(L.result(id, '', { at })) as { message: { content: Array<Record<string, unknown>> } };
+    rec.message.content[0].content = [{ type: 'text', text }];
+    return JSON.stringify(rec);
+  }
+  const WAIT = JSON.stringify({ waiting_for_people: [{ description: 'Схема верна.', kind: 'human', node_id: 'approve_scheme', title: 'Проверить схему' }] });
+
+  function bootWaiting(pid = 500, sid = 'sess-pw') {
+    writeLines(c.transcript(sid), [
+      L.prompt('Toca o processo da tarefa', { at: c.now() - 9000 }),
+      L.assistant([L.tool('n1', `${CAMP}process_next`, { task_id: 'task-1' })], { at: c.now() - 8000, stop: 'tool_use' }),
+      mcpResult('n1', WAIT, c.now() - 7000),
+      L.assistant([L.text('Esperando você aprovar a schema na página da tarefa.')], { at: c.now() - 6000, stop: 'end_turn' }),
+    ]);
+    c.openSession(pid, sid, { status: 'idle' });
+    c.watcher.boot();
+    c.notices.push(...c.office.commit().notices);
+    return `.claude:${pid}`;
+  }
+
+  it('boot com a espera no fim do transcript: mão levantada com o título do nó', () => {
+    const id = bootWaiting();
+    expect(c.agent(id)).toMatchObject({ status: 'waiting', waitingFor: 'plataforma de IA: Проверить схему' });
+  });
+
+  it('trabalhando não vira espera; ao fim do turno a mão volta enquanto a espera continua', () => {
+    const id = bootWaiting();
+    c.openSession(500, 'sess-pw', { status: 'busy' });
+    c.poll();
+    expect(c.agent(id)?.status).toBe('working');
+    c.openSession(500, 'sess-pw', { status: 'idle' });
+    c.poll();
+    expect(c.agent(id)).toMatchObject({ status: 'waiting', waitingFor: 'plataforma de IA: Проверить схему' });
+    expect(c.notices.at(-1)?.text).toMatch(/^✋ .+ precisa de você em loja: plataforma de IA: Проверить схему$/);
+  });
+
+  it('process_approve do nó e prompt novo baixam a mão', () => {
+    const id = bootWaiting();
+    appendLines(c.transcript('sess-pw'), [L.assistant([L.tool('a1', `${CAMP}process_approve`, { task_id: 'task-1', node_id: 'approve_scheme', approved: true })], { at: c.now() })]);
+    c.poll();
+    expect(c.agent(id)?.status).toBe('idle');
+
+    appendLines(c.transcript('sess-pw'), [
+      L.assistant([L.tool('n2', `${CAMP}process_next`, { task_id: 'task-1' })], { at: c.now(), stop: 'tool_use' }),
+      mcpResult('n2', WAIT, c.now()),
+    ]);
+    c.poll();
+    expect(c.agent(id)?.status).toBe('waiting');
+    appendLines(c.transcript('sess-pw'), [L.prompt('Aprovei, segue', { at: c.now() })]);
+    c.poll();
+    expect(c.agent(id)?.status).toBe('idle');
+  });
+
+  it('a espera vence em 24 h', () => {
+    const id = bootWaiting();
+    c.advance(24 * 60 * 60 * 1000);
+    c.poll();
+    expect(c.agent(id)?.status).toBe('idle');
+  });
+
+  it('espera do registro (permissão) continua com o motivo dela', () => {
+    const id = bootWaiting();
+    c.openSession(500, 'sess-pw', { status: 'waiting', waitingFor: 'permission' });
+    c.poll();
+    expect(c.agent(id)).toMatchObject({ status: 'waiting', waitingFor: 'aprovar uma permissão' });
+  });
+});

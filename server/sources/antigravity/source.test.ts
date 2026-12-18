@@ -7,7 +7,7 @@ import { NameStore } from '../../model/names';
 import { Office } from '../../model/office';
 import { tempDir } from '../../test/fixtures';
 import { AntigravityHistory } from './history';
-import { AntigravitySource } from './source';
+import { AntigravitySource, APPROVAL_DELAY_MS, approvalReasonForTool } from './source';
 
 setQuiet(true);
 
@@ -378,6 +378,236 @@ describe('AntigravitySource', () => {
     });
     const hist = office.detail(`antigravity-cli:${MAIN_ID}`)?.history ?? [];
     expect(hist.filter((a) => a.tool === 'Bash')).toHaveLength(1);
+  });
+
+  it('entra em waiting após APPROVAL_DELAY_MS quando PLANNER_RESPONSE tem chamadas sem PreToolUse (aprovação no terminal) e volta a working no PreToolUse', () => {
+    const { home, agyDir, dataDir, accounts, office } = setupEnv();
+    let now = Date.parse('2026-12-18T14:00:00Z');
+    const source = new AntigravitySource({
+      accounts,
+      office,
+      dirs: [agyDir],
+      dataDir,
+      home,
+      env: { HOME: home },
+      now: () => now,
+      approvalDelayMs: APPROVAL_DELAY_MS,
+      lockProber: { mode: 'exists', probe: () => 'unknown' },
+      usageFetcher: null,
+    });
+
+    const key = `antigravity-cli:${MAIN_ID}`;
+    const tp = writeTranscript(agyDir, MAIN_ID, [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: new Date(now).toISOString(),
+        content: '<USER_REQUEST>Push and inspect</USER_REQUEST>',
+      },
+    ]);
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'SessionStart',
+      cwd: '/work/proj',
+      workspacePaths: ['/work/proj'],
+      transcriptPath: tp,
+    });
+
+    // 1. Chamada única bloqueada aguardando aprovação (`git push`): PLANNER_RESPONSE sai no transcript antes do PreToolUse.
+    now += 1_000;
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PreInvocation',
+      cwd: '/work/proj',
+      invocationNum: 0,
+      lastUserInput: 'Push and inspect',
+    });
+    appendFileSync(
+      tp,
+      `${JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date(now).toISOString(),
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"git push origin main"', BypassSandbox: 'true' } }],
+      })}\n`,
+    );
+    now += 1_000;
+    source.poll(false);
+    expect(office.get(key)?.status).toBe('working');
+
+    now += APPROVAL_DELAY_MS - 500;
+    source.poll(false);
+    expect(office.get(key)?.status).toBe('working');
+
+    now += 500;
+    source.poll(false);
+    expect(office.get(key)).toMatchObject({ status: 'waiting', waitingFor: 'aprovar um comando' });
+
+    // Usuário aprova -> PreToolUse dispara imediatamente e volta para 'working', mesmo se o comando levar 20 s.
+    now += 5_000;
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PreToolUse',
+      cwd: '/work/proj',
+      toolCall: { id: 'push-1', name: 'run_command', args: { CommandLine: 'git push origin main', BypassSandbox: true } },
+    });
+    expect(office.get(key)?.status).toBe('working');
+    expect(office.get(key)?.waitingFor).toBeUndefined();
+
+    now += 20_000;
+    source.poll(false);
+    expect(office.get(key)?.status).toBe('working');
+
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PostToolUse',
+      cwd: '/work/proj',
+      toolCall: { id: 'push-1', name: 'run_command' },
+    });
+    now += APPROVAL_DELAY_MS + 1_000;
+    source.poll(false);
+    expect(office.get(key)?.status).toBe('working');
+
+    // 2. Lote com 3 chamadas: a 1ª roda automático, a 2ª (MCP) pede permissão, e depois a 3ª (edit_file) pede edição.
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PreInvocation',
+      cwd: '/work/proj',
+      invocationNum: 1,
+    });
+    now += 500;
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PreToolUse',
+      cwd: '/work/proj',
+      toolCall: { id: 'r-1', name: 'read_file', args: { Path: '/work/proj/a.ts' } },
+    });
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PostToolUse',
+      cwd: '/work/proj',
+      toolCall: { id: 'r-1', name: 'read_file' },
+    });
+    appendFileSync(
+      tp,
+      `${JSON.stringify({
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date(now).toISOString(),
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/work/proj/a.ts"' } },
+          { name: 'call_mcp_tool', args: { ServerName: '"uzum-ai_data-catalog"', ToolName: '"search_metadata"' } },
+          { name: 'edit_file', args: { Path: '"/other/file.ts"' } },
+        ],
+      })}\n${JSON.stringify({
+        step_index: 4,
+        source: 'MODEL',
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: new Date(now).toISOString(),
+        content: 'ok',
+      })}\n`,
+    );
+    now += 500;
+    source.poll(false);
+    expect(office.get(key)?.status).toBe('working');
+
+    now += APPROVAL_DELAY_MS;
+    source.poll(false);
+    expect(office.get(key)).toMatchObject({ status: 'waiting', waitingFor: 'aprovar uma permissão' });
+
+    // Aprova o MCP e ele demora 15 s (em voo = não volta a waiting).
+    now += 2_000;
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PreToolUse',
+      cwd: '/work/proj',
+      toolCall: { id: 'mcp-2', name: 'call_mcp_tool', args: { ServerName: 'uzum-ai_data-catalog', ToolName: 'search_metadata' } },
+    });
+    expect(office.get(key)?.status).toBe('working');
+    now += 15_000;
+    source.poll(false);
+    expect(office.get(key)?.status).toBe('working');
+
+    // MCP termina -> 3ª chamada (edit_file) ainda sem PreToolUse -> após 3 s vira 'aprovar uma edição'.
+    source.applyHookEvent({
+      conversationId: MAIN_ID,
+      hookEventName: 'PostToolUse',
+      cwd: '/work/proj',
+      toolCall: { id: 'mcp-2', name: 'call_mcp_tool' },
+    });
+    now += APPROVAL_DELAY_MS;
+    source.poll(false);
+    expect(office.get(key)).toMatchObject({ status: 'waiting', waitingFor: 'aprovar uma edição' });
+
+    // Stop (ou recusa/cancelamento) limpa para 'idle'.
+    now += 1_000;
+    source.applyHookEvent({ conversationId: MAIN_ID, hookEventName: 'Stop', cwd: '/work/proj', fullyIdle: true });
+    expect(office.get(key)?.status).toBe('idle');
+    expect(office.get(key)?.waitingFor).toBeUndefined();
+  });
+
+  it('não dispara waiting falso ao restaurar no boot um transcript com PLANNER_RESPONSE antigo', () => {
+    const { home, agyDir, dataDir, accounts, office } = setupEnv();
+    let now = Date.parse('2026-12-18T14:30:00Z');
+    const tp = writeTranscript(agyDir, MAIN_ID, [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        status: 'DONE',
+        created_at: new Date(now - 60_000).toISOString(),
+        content: '<USER_REQUEST>Old turn</USER_REQUEST>',
+      },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date(now - 50_000).toISOString(),
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm test"' } }],
+      },
+    ]);
+    const sessDir = join(dataDir, 'antigravity-sessions');
+    mkdirSync(sessDir, { recursive: true });
+    writeFileSync(
+      join(sessDir, `${MAIN_ID}.json`),
+      JSON.stringify({ conversationId: MAIN_ID, cwd: '/work/proj', transcriptPath: tp, hookEventName: 'PreInvocation', updatedAt: now - 50_000 }),
+    );
+    const source = new AntigravitySource({
+      accounts,
+      office,
+      dirs: [agyDir],
+      dataDir,
+      home,
+      env: { HOME: home },
+      now: () => now,
+      approvalDelayMs: APPROVAL_DELAY_MS,
+      lockProber: { mode: 'exists', probe: () => 'unknown' },
+      usageFetcher: null,
+    });
+
+    source.poll(true);
+    now += APPROVAL_DELAY_MS + 2_000;
+    source.poll(false);
+    expect(office.get(`antigravity-cli:${MAIN_ID}`)?.status).toBe('working');
+  });
+});
+
+describe('approvalReasonForTool', () => {
+  it('escolhe o motivo certo para comando, edição e demais permissões', () => {
+    expect(approvalReasonForTool('run_command')).toBe('aprovar um comando');
+    expect(approvalReasonForTool('edit_file')).toBe('aprovar uma edição');
+    expect(approvalReasonForTool('write_file')).toBe('aprovar uma edição');
+    expect(approvalReasonForTool('replace_file_content')).toBe('aprovar uma edição');
+    expect(approvalReasonForTool('read_file')).toBe('aprovar uma permissão');
+    expect(approvalReasonForTool('call_mcp_tool')).toBe('aprovar uma permissão');
   });
 });
 
